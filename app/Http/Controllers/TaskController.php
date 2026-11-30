@@ -32,12 +32,20 @@ class TaskController extends Controller
 
         $baseQuery = Task::query();
 
-                // Scope to user's tasks if not admin (Verifikasi Kontrak: berdasarkan KP)
+        // Scope to user's tasks if not admin (Verifikasi Kontrak: berdasarkan KP)
         if (! $user->isAdmin()) {
             if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
                 ContractVerificationAccess::scope($baseQuery, $user);
             } else {
-                $baseQuery->where('user_id', $user->id);
+                $baseQuery->where(function ($q) use ($user, $category): void {
+                    $q->where('user_id', $user->id);
+                    if ($category === Task::CATEGORY_KONTRAK_EXP || $category === null) {
+                        $q->orWhere(function ($sub): void {
+                            $sub->where('category', Task::CATEGORY_KONTRAK_EXP)
+                                ->whereRaw('LOWER(TRIM(kp)) = ?', [Task::KP_INTERNAL]);
+                        });
+                    }
+                });
             }
         } elseif ($request->filled('user_id')) {
             $baseQuery->where('user_id', $request->integer('user_id'));
@@ -72,7 +80,7 @@ class TaskController extends Controller
         }
 
         if ($request->filled('kp')) {
-            $baseQuery->where('kp', $request->input('kp'));
+            $baseQuery->forKp($request->input('kp'), $category);
         }
 
         if ($request->filled('kategori_segmen')) {
@@ -97,7 +105,7 @@ class TaskController extends Controller
         }
 
         // Paginate by customer groups with aggregation
-                if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
+        if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
             $customerGroups = (clone $baseQuery)
                 ->selectRaw("kp, COALESCE(TRIM(customer_name), '') as customer_key, MIN(customer_name) as display_name, COUNT(*) as task_count, MIN(due_date) as nearest_deadline, SUM(harga_baru) as total_harga_baru, SUM(rp_exception) as total_rp_exception")
                 ->groupByRaw("kp, COALESCE(TRIM(customer_name), '')")
@@ -281,11 +289,19 @@ class TaskController extends Controller
         if ($category) {
             $baseMetricsQuery->where('category', $category);
         }
-                if (! $user->isAdmin()) {
+        if (! $user->isAdmin()) {
             if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
                 ContractVerificationAccess::scope($baseMetricsQuery, $user);
             } else {
-                $baseMetricsQuery->where('user_id', $user->id);
+                $baseMetricsQuery->where(function ($q) use ($user, $category): void {
+                    $q->where('user_id', $user->id);
+                    if ($category === Task::CATEGORY_KONTRAK_EXP || $category === null) {
+                        $q->orWhere(function ($sub): void {
+                            $sub->where('category', Task::CATEGORY_KONTRAK_EXP)
+                                ->whereRaw('LOWER(TRIM(kp)) = ?', [Task::KP_INTERNAL]);
+                        });
+                    }
+                });
             }
         }
 
@@ -362,6 +378,7 @@ class TaskController extends Controller
                     'malang' => ['nilai' => 'Rp 650 Juta', 'porsi' => '15 PDL / 32 PPB'],
                     'madiun' => ['nilai' => 'Rp 450 Juta', 'porsi' => '12 PDL / 18 PPB'],
                     'jember' => ['nilai' => 'Rp 300 Juta', 'porsi' => '9 PDL / 14 PPB'],
+                    'internal' => ['nilai' => 'Rp 0', 'porsi' => '0 PLN / 0 Publik'],
                 ],
             ],
             'contract_verification' => [
@@ -442,7 +459,7 @@ class TaskController extends Controller
 
         $kpStats = [];
         foreach (Task::kpList() as $kpKey => $kpName) {
-            $kpQuery = (clone $baseMetricsQuery)->where('kp', $kpKey);
+            $kpQuery = (clone $baseMetricsQuery)->whereRaw('LOWER(TRIM(kp)) = ?', [strtolower(trim($kpKey))]);
             $kpTotal = (clone $kpQuery)->count();
             $kpDone = (clone $kpQuery)->where('status', Task::STATUS_APPROVED)->count();
             $kpProcess = (clone $kpQuery)->whereIn('status', $processStatuses)->count();
@@ -450,7 +467,7 @@ class TaskController extends Controller
             $kpPln = (clone $kpQuery)->where('kategori_segmen', Task::SEGMEN_PLN)->count();
             $kpPublik = (clone $kpQuery)->where('kategori_segmen', Task::SEGMEN_PUBLIK)->count();
 
-            $kpFinance = $financeConfig['kp'][$kpKey] ?? ['nilai' => 'Rp 100 Juta', 'porsi' => '50 PLN / 50 Publik'];
+            $kpFinance = $financeConfig['kp'][$kpKey] ?? ['nilai' => 'Rp 0', 'porsi' => '0 PLN / 0 Publik'];
 
             if ($category === 'exception') {
                 $kpRpException = (float) (clone $kpQuery)->sum('rp_exception');
@@ -604,10 +621,12 @@ class TaskController extends Controller
     {
         $user = Auth::user();
 
-        // Non-admin can only see tasks assigned to them
-                if (! $user->isAdmin() && $task->user_id !== $user->id) {
-            $allowed = $task->category === Task::CATEGORY_CONTRACT_VERIFICATION
-                && ContractVerificationAccess::canView($task, $user);
+        // Non-admin can only see tasks assigned to them, or Contract Verification with KP access, or Kontrak Exp with KP Internal
+        if (! $user->isAdmin() && $task->user_id !== $user->id) {
+            $allowed = ($task->category === Task::CATEGORY_CONTRACT_VERIFICATION
+                && ContractVerificationAccess::canView($task, $user))
+                || ($task->category === Task::CATEGORY_KONTRAK_EXP
+                    && strtolower(trim((string) $task->kp)) === Task::KP_INTERNAL);
 
             if (! $allowed) {
                 abort(403, 'Anda tidak memiliki akses ke tugas ini.');
@@ -1150,11 +1169,19 @@ class TaskController extends Controller
         }
 
         // Scope to user's tasks if not admin
-                if (! $user->isAdmin()) {
+        if (! $user->isAdmin()) {
             if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
                 ContractVerificationAccess::scope($baseCustomerQuery, $user);
             } else {
-                $baseCustomerQuery->where('user_id', $user->id);
+                $baseCustomerQuery->where(function ($q) use ($user, $category): void {
+                    $q->where('user_id', $user->id);
+                    if ($category === Task::CATEGORY_KONTRAK_EXP || $category === null) {
+                        $q->orWhere(function ($sub): void {
+                            $sub->where('category', Task::CATEGORY_KONTRAK_EXP)
+                                ->whereRaw('LOWER(TRIM(kp)) = ?', [Task::KP_INTERNAL]);
+                        });
+                    }
+                });
             }
             if ((clone $baseCustomerQuery)->count() === 0) {
                 abort(404, 'Data pelanggan tidak ditemukan.');
@@ -1213,7 +1240,7 @@ class TaskController extends Controller
         }
 
         if ($request->filled('kp')) {
-            $query->where('kp', $request->query('kp'));
+            $query->forKp($request->query('kp'), $category);
         }
 
         if ($request->filled('kategori_segmen')) {

@@ -64,7 +64,7 @@
                         </span>
                         @endif
 
-                        @if($task->kategori_segmen)
+                        @if($task->kategori_segmen && $task->category !== 'contract_verification')
                         <span class="px-2 py-0.5 rounded text-[11px] font-bold {{ $task->kategori_segmen === 'pln' ? 'bg-sky-500/15 text-sky-400' : 'bg-emerald-500/15 text-emerald-400' }}">
                             🏷️ {{ $task->kategori_segmen_label }}
                         </span>

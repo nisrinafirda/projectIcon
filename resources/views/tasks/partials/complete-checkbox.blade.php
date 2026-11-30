@@ -5,6 +5,8 @@
     $mode = $mode ?? 'table';
     $isOverdue = $task->is_overdue;
     $hasComment = !empty(trim((string)$task->comments));
+    $isContractVerif = ($task->category === \App\Models\Task::CATEGORY_CONTRACT_VERIFICATION);
+    $isConfirmed = $isContractVerif ? !empty($task->confirmed_at) : ($task->status === \App\Models\Task::STATUS_APPROVED);
 @endphp
 
 @if(!$canComplete)
@@ -18,7 +20,7 @@
                  class="inline-flex flex-col items-center gap-1"
                  data-task-id="{{ $task->id }}"
                  data-is-overdue="{{ $isOverdue ? '1' : '0' }}">
-                @if($task->status === \App\Models\Task::STATUS_APPROVED)
+                @if($isConfirmed)
                     <label class="inline-flex items-center cursor-not-allowed opacity-90" title="Tugas telah dikonfirmasi selesai oleh Admin">
                         <input type="checkbox" checked disabled class="w-4 h-4 rounded text-emerald-600 border-[var(--border)] cursor-not-allowed bg-[var(--surface-2)]">
                     </label>
@@ -56,13 +58,13 @@
         @else
             {{-- Detail Page Card Mode --}}
             <div id="complete-detail-box-{{ $task->id }}" 
-                 class="theme-card p-6 border-2 {{ $task->status === \App\Models\Task::STATUS_APPROVED ? 'border-emerald-500/40' : ($task->status === \App\Models\Task::STATUS_SUBMITTED ? 'border-purple-500/40' : 'border-blue-500/40') }}"
+                 class="theme-card p-6 border-2 {{ $isConfirmed ? 'border-emerald-500/40' : ($task->status === \App\Models\Task::STATUS_SUBMITTED ? 'border-purple-500/40' : 'border-blue-500/40') }}"
                  data-is-overdue="{{ $isOverdue ? '1' : '0' }}">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                     <div>
                         <div class="flex items-center gap-2 mb-1">
                             <span class="text-lg">
-                                @if($task->status === \App\Models\Task::STATUS_APPROVED) ✅
+                                @if($isConfirmed) ✅
                                 @elseif($task->status === \App\Models\Task::STATUS_SUBMITTED) ⏳
                                 @else 📋
                                 @endif
@@ -70,7 +72,7 @@
                             <h3 class="text-base font-bold text-[var(--text)]">Tandai Pengerjaan Tugas</h3>
                         </div>
                         <p class="text-xs text-[var(--text-muted)]">
-                            @if($task->status === \App\Models\Task::STATUS_APPROVED)
+                            @if($isConfirmed)
                                 Tugas telah selesai dan telah dikonfirmasi oleh Administrator pada {{ $task->confirmed_at ? $task->confirmed_at->format('d/m/Y H:i') : ($task->reviewed_at ? $task->reviewed_at->format('d/m/Y H:i') : '-') }}.
                             @elseif($task->status === \App\Models\Task::STATUS_SUBMITTED)
                                 Tugas telah Anda tandai selesai dan saat ini sedang menunggu konfirmasi/verifikasi dari Administrator.
@@ -81,7 +83,7 @@
                     </div>
 
                     <div>
-                        @if($task->status === \App\Models\Task::STATUS_APPROVED)
+                        @if($isConfirmed)
                             <div class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/15 text-emerald-600 border border-emerald-500/20 font-bold text-xs">
                                 <input type="checkbox" checked disabled class="w-4 h-4 rounded text-emerald-600 border-[var(--border)] cursor-not-allowed">
                                 <span>✓ Terkonfirmasi Admin</span>

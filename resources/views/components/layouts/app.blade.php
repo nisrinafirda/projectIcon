@@ -294,6 +294,44 @@
             </div>
             @endif
 
+            @if(session('import_summary') && ! empty(session('import_summary')['kontrak_exp_stats']))
+            @php($keSummary = session('import_summary'))
+            @php($keStats = $keSummary['kontrak_exp_stats'])
+            <div class="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/20 text-xs space-y-2 shadow-xs">
+                <div class="font-bold text-blue-900 dark:text-blue-200 text-sm">
+                    Ringkasan Sinkronisasi Kontrak Exp (Sesuai CSV)
+                </div>
+                <div class="flex flex-wrap gap-x-5 gap-y-1 text-[var(--text)]">
+                    <span><strong>Total Tugas:</strong> {{ $keStats['total'] }}</span>
+                    <span class="text-emerald-600"><strong>Selesai:</strong> {{ $keStats['done'] }}</span>
+                    <span class="text-amber-600"><strong>On Process:</strong> {{ $keStats['on_process'] }}</span>
+                    <span><strong>PLN:</strong> {{ $keStats['pln'] }}</span>
+                    <span><strong>Publik:</strong> {{ $keStats['publik'] }}</span>
+                </div>
+                <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                    @foreach($keStats['by_kp'] as $kpKey => $kpCnt)
+                        <span><strong>KP {{ ucfirst($kpKey) }}:</strong> {{ $kpCnt }}</span>
+                    @endforeach
+                </div>
+                <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)] pt-1 border-t border-blue-500/20">
+                    <span>Baru: <strong>{{ $keSummary['inserted'] ?? 0 }}</strong></span>
+                    <span>Diperbarui: <strong>{{ $keSummary['updated'] ?? 0 }}</strong></span>
+                    <span>Tidak berubah: <strong>{{ $keSummary['unchanged'] ?? 0 }}</strong></span>
+                    <span>Dihapus: <strong>{{ $keSummary['pruned'] ?? 0 }}</strong></span>
+                </div>
+                @if(! empty($keSummary['conflicts']))
+                <div class="pt-1.5 border-t border-amber-500/30 text-amber-800 dark:text-amber-200">
+                    <div class="font-bold">⚠️ Bentrok Nomor Kontrak (Tetap Diimpor):</div>
+                    <ul class="list-disc list-inside font-mono text-[11px] mt-0.5">
+                        @foreach($keSummary['conflicts'] as $conflict)
+                            <li>{{ $conflict }}</li>
+                        @endforeach
+                    </ul>
+                </div>
+                @endif
+            </div>
+            @endif
+
             @if(session('import_warnings') && count(session('import_warnings')) > 0)
             <div class="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-950 dark:text-amber-200 flex items-start gap-3 shadow-xs">
                 <div class="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 text-base font-bold">
@@ -316,6 +354,24 @@
                             Buka Kelola Karyawan &rarr;
                         </a>
                     </div>
+                </div>
+            </div>
+            @endif
+
+            @if(session('import_skipped') && count(session('import_skipped')) > 0)
+            <div class="p-4 rounded-2xl bg-slate-500/10 border border-slate-500/25 text-slate-700 dark:text-slate-300 flex items-start gap-3 shadow-xs">
+                <div class="w-8 h-8 rounded-xl bg-slate-500/20 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0 text-base font-bold">
+                    ℹ️
+                </div>
+                <div class="flex-1 text-xs">
+                    <h4 class="font-bold text-slate-800 dark:text-slate-200 text-sm mb-1">
+                        Baris Dilewati ({{ count(session('import_skipped')) }} Baris)
+                    </h4>
+                    <ul class="space-y-1 list-disc list-inside bg-[var(--surface-2)] p-3 rounded-xl border border-[var(--border)] font-mono text-[11px] text-[var(--text)] max-h-48 overflow-y-auto">
+                        @foreach(session('import_skipped') as $skipped)
+                            <li>{{ $skipped }}</li>
+                        @endforeach
+                    </ul>
                 </div>
             </div>
             @endif

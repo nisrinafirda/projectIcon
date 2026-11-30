@@ -73,7 +73,13 @@ class SidebarComposer
             ->where('status', Task::STATUS_IN_PROGRESS)
             ->where('category', '!=', Task::CATEGORY_CONTRACT_VERIFICATION)
             ->when(! $user->isAdmin(), function (Builder $query) use ($user): void {
-                $query->where('user_id', $user->id);
+                $query->where(function (Builder $q) use ($user): void {
+                    $q->where('user_id', $user->id)
+                        ->orWhere(function (Builder $sub): void {
+                            $sub->where('category', Task::CATEGORY_KONTRAK_EXP)
+                                ->whereRaw('LOWER(TRIM(kp)) = ?', [Task::KP_INTERNAL]);
+                        });
+                });
             })
             ->selectRaw('category, COUNT(*) as aggregate_count')
             ->groupBy('category')

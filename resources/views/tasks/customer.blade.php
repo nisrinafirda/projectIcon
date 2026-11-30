@@ -232,7 +232,7 @@
                                 <div class="font-bold text-[var(--text)] tracking-tight">{{ $task->document_number ?: ($task->nomor_kontrak ?: '-') }}</div>
                                 <div class="flex items-center gap-1.5 flex-wrap mt-1 font-sans">
                                     @if($task->kp)
-                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]">
+                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold {{ strtolower(trim((string)$task->kp)) === 'internal' ? 'bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800' : 'bg-[var(--surface-2)] text-[var(--text-muted)] border border-[var(--border)]' }}">
                                         KP {{ $task->kp_label }}
                                     </span>
                                     @endif
@@ -338,7 +338,7 @@
                                             KP {{ $task->kp_label }}
                                         </span>
                                         @endif
-                                        @if($task->kategori_segmen)
+                                        @if($task->kategori_segmen && ($pageCategory ?? null) !== 'contract_verification' && ($task->category ?? null) !== 'contract_verification')
                                         <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold {{ $task->kategori_segmen === 'pln' ? 'bg-sky-500/15 text-sky-500' : 'bg-emerald-500/15 text-emerald-500' }}">
                                             {{ $task->kategori_segmen_label }}
                                         </span>
@@ -349,7 +349,7 @@
                             <td class="py-3 px-3.5 font-mono text-xs">
                                 @if($pageCategory === 'kontrak_exp' && $task->nomor_kontrak)
                                     <div class="font-bold text-[var(--text)] tracking-tight">{{ $task->nomor_kontrak }}</div>
-                                    @if($task->document_number)
+                                    @if($task->document_number && $task->document_number !== $task->nomor_kontrak)
                                         <div class="text-[11px] text-[var(--text-muted)] mt-0.5">ID PA: {{ $task->document_number }}</div>
                                     @endif
                                     @if($task->mutation)

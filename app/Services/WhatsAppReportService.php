@@ -12,7 +12,24 @@ class WhatsAppReportService
     /**
      * Generate the complete WhatsApp monitoring report.
      */
-    public function generateReport(): string
+    public function generateReport(?string $category = null): string
+    {
+        if ($category) {
+            return match ($category) {
+                Task::CATEGORY_KONTRAK_EXP => $this->generateContractExpiredSection(),
+                Task::CATEGORY_SSO_OPEN => $this->generateSoOpenSection(),
+                Task::CATEGORY_BAA => $this->generateBaaSection(),
+                Task::CATEGORY_BAI => $this->generateBaaSection(),
+                Task::CATEGORY_EXCEPTION => $this->generateExceptionSection(),
+                Task::CATEGORY_CONTRACT_VERIFICATION => $this->generateContractVerificationSection(),
+                default => $this->generateAllSections(),
+            };
+        }
+
+        return $this->generateAllSections();
+    }
+
+    public function generateAllSections(): string
     {
         $sections = [
             $this->generateHeader(),
@@ -21,7 +38,6 @@ class WhatsAppReportService
             $this->generateSoOpenSection(),
             $this->generateBaaSection(),
             $this->generateContractExpiredSection(),
-            $this->generateContractVerificationSection(),
             $this->generateAccrualPublikSection(),
             $this->generateAccrualPlnSection(),
         ];
@@ -736,6 +752,9 @@ class WhatsAppReportService
                 $dates = $unfinishedTasks->map(fn ($t) => $t->due_date ? $t->due_date->format('d/m/Y') : null)->filter()->unique()->values();
                 $expStr = $dates->isNotEmpty() ? $dates->implode(' & ') : '-';
 
+                $contracts = $unfinishedTasks->map(fn ($t) => $this->getTaskContractNumber($t))->filter()->unique()->values();
+                $contractStr = $contracts->isNotEmpty() ? $contracts->implode(', ') : '-';
+
                 $salesNames = $unfinishedTasks->map(fn ($t) => $t->sales_name ?: optional($t->user)->name)->filter()->unique()->values();
                 $salesStr = $salesNames->isNotEmpty() ? $salesNames->implode(', ') : '-';
                 $kendala = $unfinishedTasks->map(fn ($t) => $t->comments ?: $t->late_reason)->filter()->last() ?: '-';
@@ -745,6 +764,7 @@ class WhatsAppReportService
                     'count' => $unfinishedTasks->count(),
                     'nearest_due' => $nearestDue,
                     'exp_date' => $expStr,
+                    'nomor_kontrak' => $contractStr,
                     'sales' => $salesStr,
                     'kendala' => $kendala,
                     'marker' => '❌',
@@ -763,6 +783,9 @@ class WhatsAppReportService
                 $dates = $todayFinishedTasks->map(fn ($t) => $t->due_date ? $t->due_date->format('d/m/Y') : null)->filter()->unique()->values();
                 $expStr = $dates->isNotEmpty() ? $dates->implode(' & ') : '-';
 
+                $contracts = $todayFinishedTasks->map(fn ($t) => $this->getTaskContractNumber($t))->filter()->unique()->values();
+                $contractStr = $contracts->isNotEmpty() ? $contracts->implode(', ') : '-';
+
                 $salesNames = $todayFinishedTasks->map(fn ($t) => $t->sales_name ?: optional($t->user)->name)->filter()->unique()->values();
                 $salesStr = $salesNames->isNotEmpty() ? $salesNames->implode(', ') : '-';
                 $progress = $todayFinishedTasks->map(fn ($t) => $t->comments ?: $t->submission_notes ?: $t->late_reason)->filter()->last() ?: '-';
@@ -772,6 +795,7 @@ class WhatsAppReportService
                     'count' => $todayFinishedTasks->count(),
                     'nearest_due' => $nearestDue,
                     'exp_date' => $expStr,
+                    'nomor_kontrak' => $contractStr,
                     'sales' => $salesStr,
                     'progress' => $progress,
                     'marker' => $this->getCustomerStatusMarker($todayFinishedTasks),
@@ -815,6 +839,7 @@ class WhatsAppReportService
             foreach ($onProcessCustomers as $cust) {
                 $itemLabel = $cust['count'] > 1 ? " ({$cust['count']} SID)" : '';
                 $lines[] = "{$num}. *{$cust['name']}{$itemLabel}* | Exp: {$cust['exp_date']} ❌";
+                $lines[] = "   • No. Kontrak: {$cust['nomor_kontrak']}";
                 $lines[] = "   • Sales: {$cust['sales']} | Kendala: {$cust['kendala']}";
                 $num++;
             }
@@ -830,12 +855,40 @@ class WhatsAppReportService
             foreach ($doneTodayCustomers as $cust) {
                 $itemLabel = $cust['count'] > 1 ? " ({$cust['count']} SID)" : '';
                 $lines[] = "{$num}. *{$cust['name']}{$itemLabel}* | Exp: {$cust['exp_date']} {$cust['marker']}";
+                $lines[] = "   • No. Kontrak: {$cust['nomor_kontrak']}";
                 $lines[] = "   • Sales: {$cust['sales']} | Progress: {$cust['progress']}";
                 $num++;
             }
         }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * Get contract number from task for Contract Expired report.
+     */
+    protected function getTaskContractNumber(Task $task): ?string
+    {
+        $val = $task->nomor_kontrak;
+        if ($val) {
+            $trimmed = trim((string) $val);
+            if ($trimmed !== '' && $trimmed !== '-') {
+                return $trimmed;
+            }
+        }
+
+        if ($task->description && preg_match('/No\.?\s*Kontrak\s*:\s*([^\r\n]+)/i', $task->description, $matches)) {
+            $trimmed = trim($matches[1]);
+            if ($trimmed !== '' && $trimmed !== '-') {
+                return $trimmed;
+            }
+        }
+
+        if ($task->document_number && ! is_numeric($task->document_number) && $task->document_number !== '-') {
+            return trim($task->document_number);
+        }
+
+        return null;
     }
 
     /**
@@ -992,9 +1045,9 @@ class WhatsAppReportService
 
         $kpOrder = [
             Task::KP_SURABAYA => 'SURABAYA',
-            Task::KP_MALANG   => 'MALANG',
-            Task::KP_MADIUN   => 'MADIUN',
-            Task::KP_JEMBER   => 'JEMBER',
+            Task::KP_MALANG => 'MALANG',
+            Task::KP_MADIUN => 'MADIUN',
+            Task::KP_JEMBER => 'JEMBER',
         ];
 
         $grouped = $tasks->groupBy(fn ($t) => strtolower(trim((string) $t->kp)));
@@ -1058,10 +1111,10 @@ class WhatsAppReportService
             $chunks = $this->splitTextIntoChunks($fullText, $kpLabel, $headerLine, $onProcessCount, $selesaiCount);
 
             $result[$kpKey] = [
-                'label'     => $kpLabel,
-                'text'      => $chunks,
+                'label' => $kpLabel,
+                'text' => $chunks,
                 'onProcess' => $onProcessCount,
-                'selesai'   => $selesaiCount,
+                'selesai' => $selesaiCount,
             ];
         }
 
@@ -1124,11 +1177,11 @@ class WhatsAppReportService
         $result = [];
         for ($i = 0; $i < $totalParts; $i++) {
             $partNum = $i + 1;
-            $partHeader = $headerLine . "\n\n"
-                . "🏢 *KP {$kpLabel}* ({$onProcess} data) — Bagian {$partNum}/{$totalParts}\n"
-                . "On Process {$onProcess} · Selesai {$selesai}\n"
-                . '━━━━━━━━━━━━━━━━━━━━━━━━━━' . "\n";
-            $result[] = $partHeader . $chunks[$i];
+            $partHeader = $headerLine."\n\n"
+                ."🏢 *KP {$kpLabel}* ({$onProcess} data) — Bagian {$partNum}/{$totalParts}\n"
+                ."On Process {$onProcess} · Selesai {$selesai}\n"
+                .'━━━━━━━━━━━━━━━━━━━━━━━━━━'."\n";
+            $result[] = $partHeader.$chunks[$i];
         }
 
         return $result;

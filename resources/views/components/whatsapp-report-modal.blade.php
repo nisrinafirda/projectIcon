@@ -79,7 +79,7 @@
         <!-- Footer -->
         <div class="px-5 py-3 border-t border-[var(--border)] bg-[var(--surface-2)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 shrink-0">
             <div class="flex items-center gap-2">
-                <a href="{{ route('admin.report.whatsapp') }}" target="_blank" class="text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 inline-flex items-center gap-1 hover:underline">
+                <a id="waModalFullPageLink" href="{{ route('admin.report.whatsapp') }}" target="_blank" class="text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 inline-flex items-center gap-1 hover:underline">
                     <span>Buka Halaman Penuh</span>
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
                 </a>
@@ -104,12 +104,27 @@
 </div>
 
 <script>
-    function openWhatsAppReportModal() {
+    let currentReportCategory = '';
+
+    function openWhatsAppReportModal(category = null) {
+        if (category !== null && typeof category !== 'undefined') {
+            currentReportCategory = category;
+        }
+
         const modal = document.getElementById('whatsappReportModal');
         if (!modal) return;
 
         modal.classList.remove('hidden');
         document.body.classList.add('overflow-hidden');
+
+        const fullPageLink = document.getElementById('waModalFullPageLink');
+        if (fullPageLink) {
+            let baseTabUrl = '{{ route('admin.report.whatsapp') }}';
+            if (currentReportCategory) {
+                baseTabUrl += '?category=' + encodeURIComponent(currentReportCategory);
+            }
+            fullPageLink.href = baseTabUrl;
+        }
 
         const spinner = document.getElementById('waModalSpinner');
         const content = document.getElementById('waModalContent');
@@ -118,7 +133,12 @@
         if (spinner) spinner.classList.remove('hidden');
         if (content) content.classList.add('hidden');
 
-        fetch('{{ route('admin.report.whatsapp') }}', {
+        let fetchUrl = '{{ route('admin.report.whatsapp') }}';
+        if (currentReportCategory) {
+            fetchUrl += '?category=' + encodeURIComponent(currentReportCategory);
+        }
+
+        fetch(fetchUrl, {
             headers: {
                 'Accept': 'application/json',
                 'X-Requested-With': 'XMLHttpRequest'
@@ -174,7 +194,8 @@
                     opportunity_publik: oppPublik,
                     revenue_as_is_publik: revPublik,
                     opportunity_pln: oppPln,
-                    revenue_as_is_pln: revPln
+                    revenue_as_is_pln: revPln,
+                    category: currentReportCategory
                 })
             });
 
@@ -201,7 +222,11 @@
 
         // Fetch fresh report before copying
         try {
-            const response = await fetch("{{ route('admin.report.whatsapp') }}", {
+            let fetchUrl = '{{ route('admin.report.whatsapp') }}';
+            if (currentReportCategory) {
+                fetchUrl += '?category=' + encodeURIComponent(currentReportCategory);
+            }
+            const response = await fetch(fetchUrl, {
                 headers: {
                     'Accept': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest'

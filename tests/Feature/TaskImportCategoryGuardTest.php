@@ -1167,6 +1167,23 @@ class TaskImportCategoryGuardTest extends TestCase
         $this->assertSame('Komentar manual exception', $taskWithComment->fresh()->comments);
     }
 
+    private function importKontrakExpWithConfirm(UploadedFile $file, string $duplicateAction = 'update'): \Illuminate\Testing\TestResponse
+    {
+        $previewResponse = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
+            'file' => $file,
+            'duplicate_action' => $duplicateAction,
+            'target_category' => 'kontrak_exp',
+        ]);
+
+        $previewResponse->assertRedirect(route('tasks.import.view'));
+        $preview = session('kontrak_exp_preview');
+        $this->assertIsArray($preview);
+
+        return $this->actingAs($this->admin)->post(route('tasks.import.process'), [
+            'confirm_sync_token' => $preview['token'],
+        ]);
+    }
+
     public function test_kontrak_exp_import_populates_comments_from_progress_kendala_column(): void
     {
         $header = 'SID,NAMA PELANGGAN,LAYANAN PRODUK,RUPIAH LAYANAN,THBL TAGIHAN,TIPE REVENUE,BILLING PERIODE AWAL,BILLING PERIODE AKHIR,Kategori Customer,KP,Sales,Target,Tanggal Konfirmasi,Konfirmasi,Legal,Target,Nomor Kontrak Baru,Progress / Kendala,Tanggal eksekusi,Status,Nomor Kontrak Lama,Tanggal Kontrak Berakhir,Jenis Layanan,Nama Sales,Email Sales,Email Niaga';
@@ -1176,11 +1193,7 @@ class TaskImportCategoryGuardTest extends TestCase
         $csv = "{$header}\n{$rowComment}\n{$rowEmpty}\n";
         $file = UploadedFile::fake()->createWithContent('Kontrak_Comment.csv', $csv);
 
-        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
-            'file' => $file,
-            'duplicate_action' => 'skip',
-            'target_category' => 'kontrak_exp',
-        ]);
+        $response = $this->importKontrakExpWithConfirm($file, 'skip');
 
         $response->assertRedirect(route('tasks.category', 'kontrak_exp'));
         $response->assertSessionHas('success');
@@ -1197,11 +1210,7 @@ class TaskImportCategoryGuardTest extends TestCase
         // Duplicate update preserves existing comments
         $taskWithComment->update(['comments' => 'Komentar lama tidak boleh tertimpa']);
         $fileUpdate = UploadedFile::fake()->createWithContent('Kontrak_Update.csv', $csv);
-        $this->actingAs($this->admin)->post(route('tasks.import.process'), [
-            'file' => $fileUpdate,
-            'duplicate_action' => 'update',
-            'target_category' => 'kontrak_exp',
-        ]);
+        $this->importKontrakExpWithConfirm($fileUpdate, 'update');
         $this->assertSame('Komentar lama tidak boleh tertimpa', $taskWithComment->fresh()->comments);
     }
 
@@ -1298,11 +1307,7 @@ class TaskImportCategoryGuardTest extends TestCase
         $csv = "{$header}\n{$rowDone}\n{$rowProcess}\n{$rowMultiSpace}\n{$rowUnknown}\n";
         $file = UploadedFile::fake()->createWithContent('Kontrak_Exp.csv', $csv);
 
-        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
-            'file' => $file,
-            'duplicate_action' => 'skip',
-            'target_category' => 'kontrak_exp',
-        ]);
+        $response = $this->importKontrakExpWithConfirm($file, 'skip');
 
         $response->assertRedirect(route('tasks.category', 'kontrak_exp'));
         $response->assertSessionHas('success');
@@ -1348,11 +1353,7 @@ class TaskImportCategoryGuardTest extends TestCase
         $csv = "{$header}\n{$rowNbspDone}\n{$rowZwspDone}\n{$rowBomDone}\n{$rowNbspProcess}\n";
         $file = UploadedFile::fake()->createWithContent('Kontrak_Exp_Special_Chars.csv', $csv);
 
-        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
-            'file' => $file,
-            'duplicate_action' => 'skip',
-            'target_category' => 'kontrak_exp',
-        ]);
+        $response = $this->importKontrakExpWithConfirm($file, 'skip');
 
         $response->assertRedirect(route('tasks.category', 'kontrak_exp'));
         $response->assertSessionHas('success');
@@ -1391,11 +1392,7 @@ class TaskImportCategoryGuardTest extends TestCase
 
         $file = UploadedFile::fake()->createWithContent('Kontrak_Exp_Update.csv', "{$header}\n{$rowDone}\n");
 
-        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
-            'file' => $file,
-            'duplicate_action' => 'update',
-            'target_category' => 'kontrak_exp',
-        ]);
+        $response = $this->importKontrakExpWithConfirm($file, 'update');
 
         $response->assertRedirect(route('tasks.category', 'kontrak_exp'));
         $response->assertSessionHas('success');
@@ -1416,11 +1413,7 @@ class TaskImportCategoryGuardTest extends TestCase
 
         $file = new UploadedFile($path, 'Project Monitoring PPB 2026(5 Contract Expired).csv', 'text/csv', null, true);
 
-        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
-            'file' => $file,
-            'duplicate_action' => 'skip',
-            'target_category' => 'kontrak_exp',
-        ]);
+        $response = $this->importKontrakExpWithConfirm($file, 'skip');
 
         $response->assertRedirect(route('tasks.category', 'kontrak_exp'));
         $response->assertSessionHas('success');

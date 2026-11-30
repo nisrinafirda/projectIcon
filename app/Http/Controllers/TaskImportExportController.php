@@ -12,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\View\View;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
@@ -160,6 +161,49 @@ class TaskImportExportController extends Controller
 
         $categoryLabels = Task::categories();
         $validCategories = array_keys($categoryLabels);
+
+        if ($request->boolean('cancel_sync')) {
+            $cancelToken = (string) $request->input('confirm_sync_token', '');
+            if ($cancelToken !== '') {
+                $pending = $request->session()->pull("kontrak_exp_preview_files.{$cancelToken}");
+                if (is_array($pending) && ! empty($pending['temp_path']) && file_exists($pending['temp_path'])) {
+                    @unlink($pending['temp_path']);
+                }
+            }
+
+            $sourceCategory = $request->query('category') ?: $request->input('source_category');
+
+            return redirect()->route('tasks.import.view', $sourceCategory ? ['category' => $sourceCategory] : [])
+                ->with('info', 'Pratinjau sinkronisasi Kontrak Exp dibatalkan.');
+        }
+
+        if ($request->filled('confirm_sync_token')) {
+            $token = (string) $request->input('confirm_sync_token');
+            $pending = $request->session()->get("kontrak_exp_preview_files.{$token}");
+
+            if (! is_array($pending) || empty($pending['temp_path']) || ! file_exists($pending['temp_path'])) {
+                $sourceCategory = $request->query('category') ?: $request->input('source_category');
+
+                return redirect()->route('tasks.import.view', $sourceCategory ? ['category' => $sourceCategory] : [])
+                    ->withErrors(['file' => 'Sesi pratinjau telah berakhir atau file sementara tidak ditemukan. Silakan unggah ulang file CSV/Excel.']);
+            }
+
+            $request->session()->forget("kontrak_exp_preview_files.{$token}");
+
+            try {
+                return $this->executeKontrakExpFromPrepared(
+                    $pending['temp_path'],
+                    $pending['file_extension'],
+                    $pending['default_user_id'] ?? null,
+                    $pending['source_category'] ?? null,
+                    false
+                );
+            } finally {
+                if (file_exists($pending['temp_path'])) {
+                    @unlink($pending['temp_path']);
+                }
+            }
+        }
 
         $request->validate([
             'file' => ['required', 'file', 'extensions:xlsx,xls,csv,txt'],
@@ -486,10 +530,11 @@ class TaskImportExportController extends Controller
                     foreach ($chunk as $i => $row) {
                         $rowNum = $i + 1;
 
-                        // Lewati baris yang benar-benar kosong
+                        // Lewati baris yang benar-benar kosong atau hanya berisi spasi
                         $hasAnyData = false;
                         foreach ($row as $val) {
-                            if (trim((string) $val) !== '') {
+                            $clean = preg_replace('/[\s\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+/u', '', (string) ($val ?? ''));
+                            if ($clean !== null && $clean !== '') {
                                 $hasAnyData = true;
                                 break;
                             }
@@ -531,6 +576,17 @@ class TaskImportExportController extends Controller
             }
         }
 
+        if ($targetCategory === Task::CATEGORY_KONTRAK_EXP) {
+            return $this->prepareKontrakExpPreview(
+                $file,
+                $realPath,
+                $fileExtension,
+                $defaultUserId ? (int) $defaultUserId : null,
+                $sourceCategory,
+                $request
+            );
+        }
+
         // Cache all users for high-speed multi-attribute matching (Name, Email, NIP, First Name)
         $allUsers = User::all();
         $usersByEmail = [];
@@ -568,6 +624,9 @@ class TaskImportExportController extends Controller
         $skippedEmptyCount = 0;
         $skippedApprovedCount = 0; // APPROVED kini diproses, jadi selalu 0 (dipertahankan untuk ringkasan)
         $importedCommentsCount = 0;
+        $importedDocNumbers = [];
+        $importedContractKeys = [];
+        $skippedReasons = [];
         $detailRecords = [];
         $errors = [];
         $importWarnings = [];
@@ -584,7 +643,9 @@ class TaskImportExportController extends Controller
                     $normStatusVerif = null;
 
                     // Detect KP section header row (e.g. "KP JEMBER (8 data)" or "KP SURABAYA")
-                    $nonEmptyCells = array_values(array_filter(array_map(fn ($v) => trim((string) ($v ?? '')), $row), fn ($v) => $v !== ''));
+                    $nonEmptyCells = array_values(array_filter(array_map(function ($v) {
+                        return trim(preg_replace('/^[\s\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+|[\s\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+$/u', '', (string) ($v ?? '')));
+                    }, $row), fn ($v) => $v !== ''));
                     if (count($nonEmptyCells) <= 2 && ! empty($nonEmptyCells[0]) && preg_match('/^kp\s+(surabaya|malang|madiun|jember)\b/i', $nonEmptyCells[0], $kpMatch)) {
                         $currentSectionKp = strtolower($kpMatch[1]);
                         $skippedEmptyCount++;
@@ -613,13 +674,6 @@ class TaskImportExportController extends Controller
                             }
                         }
 
-                        // Jika duplicate_action === 'skip' dan normStatusVerif === 'APPROVED', lewati sebagai dilewati APPROVED
-                        if ($duplicateAction === 'skip' && $normStatusVerif === 'APPROVED') {
-                            $skippedApprovedCount++;
-
-                            continue;
-                        }
-
                         // Baris catatan/footer satu kolom tanpa data pendukung dilewati
                         if (count($nonEmptyCells) <= 1) {
                             $skippedEmptyCount++;
@@ -644,8 +698,8 @@ class TaskImportExportController extends Controller
                             continue;
                         }
 
-                        if ($normStatusVerif !== null && ! in_array($normStatusVerif, ['SEND BACK', 'APPROVED'], true)) {
-                            $errors[] = "Baris #{$rowNum} ({$docCheck}): Gagal diimpor karena STATUS VERIFIKASI '{$rawStatusVerif}' tidak valid (harus SEND BACK atau APPROVED).";
+                        if ($normStatusVerif !== null && ! in_array($normStatusVerif, ['SEND BACK', 'APPROVED', 'NEED CHECK'], true)) {
+                            $errors[] = "Baris #{$rowNum} ({$docCheck}): Gagal diimpor karena STATUS VERIFIKASI '{$rawStatusVerif}' tidak valid (harus SEND BACK, NEED CHECK, atau APPROVED).";
 
                             continue;
                         }
@@ -675,14 +729,9 @@ class TaskImportExportController extends Controller
                         $priority = $mapped['priority'];
                         $rawStatus = $mapped['raw_status'] ?? null;
                         if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
-                            $rawStatusLower = strtolower(trim((string) $rawStatus));
-                            if (in_array($rawStatusLower, ['done', 'selesai', 'approved', 'close', 'closed'], true)) {
-                                $status = Task::STATUS_APPROVED;
-                            } elseif (in_array($rawStatusLower, ['on process', 'on progress', 'on proses', 'in progress', 'in_progress', 'sedang dikerjakan'], true)) {
-                                $status = Task::STATUS_IN_PROGRESS;
-                            } else {
-                                $status = Task::STATUS_PENDING;
-                            }
+                            $statusVerif = $mapped['status_verifikasi'] ?? $normStatusVerif ?? null;
+                            $status = ($statusVerif === 'APPROVED') ? Task::STATUS_APPROVED : Task::STATUS_PENDING;
+                            $rawStatus = $rawStatusVerif ?: ($statusVerif ?? $rawStatus);
                         } else {
                             $status = $mapped['status'] ?? Task::STATUS_PENDING;
                         }
@@ -748,6 +797,8 @@ class TaskImportExportController extends Controller
                             continue;
                         }
 
+                        $importedDocNumbers[$docNumber] = true;
+
                         if (! $title) {
                             $title = 'Tugas '.strtoupper($category).' - '.$docNumber;
                         }
@@ -769,10 +820,10 @@ class TaskImportExportController extends Controller
                         $parsedDueDate = null;
                         try {
                             if ($startDate) {
-                                $parsedStartDate = Carbon::parse($startDate)->toDateString();
+                                $parsedStartDate = $sbuMapper->tryParseDate($startDate) ?: Carbon::parse($startDate)->toDateString();
                             }
                             if ($dueDate) {
-                                $parsedDueDate = Carbon::parse($dueDate)->toDateString();
+                                $parsedDueDate = $sbuMapper->tryParseDate($dueDate) ?: Carbon::parse($dueDate)->toDateString();
                             } else {
                                 $parsedDueDate = Carbon::today()->addDays(2)->toDateString();
                             }
@@ -786,14 +837,16 @@ class TaskImportExportController extends Controller
                         $userIdentifier = $sbuMapper->cleanSalesName($userIdentifier);
                     }
 
-                    // Match user by Email, NIP, Full Name, or First Name
-                    $targetUser = null;
-                    if ($userIdentifier) {
-                        $cleanIdent = strtolower(trim($userIdentifier));
-                        $cleanIdent = preg_replace('/\s*\([^)]*\)/', '', $cleanIdent);
-                        $cleanIdent = preg_replace('/[^a-z0-9\s]/', ' ', $cleanIdent);
-                        $cleanIdent = preg_replace('/\s+/', ' ', trim($cleanIdent));
+                    // Check if sales identifier is an internal/system label
+                    $cleanIdent = strtolower(trim((string) $userIdentifier));
+                    $cleanIdent = preg_replace('/\s*\([^)]*\)/', '', $cleanIdent);
+                    $cleanIdent = preg_replace('/[^a-z0-9\s]/', ' ', $cleanIdent);
+                    $cleanIdent = preg_replace('/\s+/', ' ', trim($cleanIdent));
+                    $isInternalSales = in_array($cleanIdent, ['iconnet', 'internal'], true);
 
+                    // Match user by Email, NIP, Full Name, First Name, or Initials
+                    $targetUser = null;
+                    if ($cleanIdent !== '' && ! $isInternalSales) {
                         if (isset($usersByEmail[$cleanIdent])) {
                             $targetUser = $usersByEmail[$cleanIdent];
                         } elseif (isset($usersByNip[$cleanIdent])) {
@@ -814,6 +867,37 @@ class TaskImportExportController extends Controller
                                 $identFirstWord = explode(' ', $cleanIdent)[0] ?? '';
                                 if ($identFirstWord && ! empty($usersByFirstName[$identFirstWord])) {
                                     $targetUser = $usersByFirstName[$identFirstWord];
+                                }
+                            }
+
+                            // Check initials / abbreviations (e.g. "JOHN MARI E S" matches "John Mari Ervian Saputra")
+                            if (! $targetUser) {
+                                $identWords = array_values(array_filter(explode(' ', $cleanIdent)));
+                                if (count($identWords) >= 2) {
+                                    foreach ($usersByName as $cleanUName => $u) {
+                                        $userWords = array_values(array_filter(explode(' ', $cleanUName)));
+                                        if (count($identWords) <= count($userWords)) {
+                                            $allMatch = true;
+                                            $exactCount = 0;
+                                            foreach ($identWords as $idx => $iw) {
+                                                $uw = $userWords[$idx];
+                                                if ($iw === $uw) {
+                                                    $exactCount++;
+                                                } elseif (strlen($iw) <= 2 && str_starts_with($uw, $iw)) {
+                                                    // Initial match (e.g. "e" matches "ervian", "s" matches "saputra")
+                                                } elseif (str_starts_with($uw, $iw) || str_starts_with($iw, $uw)) {
+                                                    // Prefix match
+                                                } else {
+                                                    $allMatch = false;
+                                                    break;
+                                                }
+                                            }
+                                            if ($allMatch && ($exactCount >= 1 || count($identWords) >= 2)) {
+                                                $targetUser = $u;
+                                                break;
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -848,6 +932,9 @@ class TaskImportExportController extends Controller
                     if ($targetUser) {
                         $targetUserId = $targetUser->id;
                         $targetUserName = $targetUser->name;
+                    } elseif ($isInternalSales) {
+                        $targetUserId = $defaultUserId ?: Auth::id();
+                        $targetUserName = $userIdentifier ?: 'INTERNAL';
                     } elseif ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
                         if ($defaultUserId) {
                             $targetUserId = (int) $defaultUserId;
@@ -865,11 +952,43 @@ class TaskImportExportController extends Controller
 
                     try {
                         // Anti-duplicate check!
-                        $existing = Task::where('category', $category)
-                            ->where('document_number', $docNumber)
-                            ->first();
+                        $existing = null;
+                        $contractKey = null;
+                        if ($category === Task::CATEGORY_KONTRAK_EXP) {
+                            $isContractLevel = $mapped['is_contract_level'] ?? false;
+                            $nomorKontrakLama = $mapped['nomor_kontrak_lama'] ?? null;
+
+                            if ($isContractLevel) {
+                                $cleanContract = trim((string) ($nomorKontrakLama ?: $docNumber));
+                                $cleanCustomer = trim((string) $customerName);
+                                $contractKey = mb_strtolower($cleanContract.'|'.$cleanCustomer);
+
+                                if (isset($importedContractKeys[$contractKey])) {
+                                    $existing = Task::find($importedContractKeys[$contractKey]);
+                                } else {
+                                    // Baris tanpa SID dicocokkan HANYA dengan kombinasi Nomor Kontrak Lama + Nama Pelanggan (trim, case-insensitive).
+                                    // Baris ini tidak boleh pernah cocok dengan tugas yang punya SID.
+                                    $existing = Task::where('category', Task::CATEGORY_KONTRAK_EXP)
+                                        ->whereRaw('LOWER(TRIM(customer_name)) = ?', [mb_strtolower($cleanCustomer)])
+                                        ->whereRaw('LOWER(TRIM(document_number)) = ?', [mb_strtolower($cleanContract)])
+                                        ->first();
+                                }
+                            } else {
+                                // Baris ber-SID dicocokkan hanya dengan SID.
+                                $existing = Task::where('category', Task::CATEGORY_KONTRAK_EXP)
+                                    ->where('document_number', $docNumber)
+                                    ->first();
+                            }
+                        } else {
+                            $existing = Task::where('category', $category)
+                                ->where('document_number', $docNumber)
+                                ->first();
+                        }
 
                         if ($existing) {
+                            if ($contractKey) {
+                                $importedContractKeys[$contractKey] = $existing->id;
+                            }
                             if ($duplicateAction === 'fail') {
                                 DB::rollBack();
 
@@ -883,6 +1002,7 @@ class TaskImportExportController extends Controller
                                     $existing->update(['confirm_to' => $confirmTo]);
                                 }
                                 $skippedCount++;
+                                $skippedReasons[] = "Baris #{$rowNum} ({$docNumber}): Dilewati karena duplikat ({$customerName}).";
 
                                 continue;
                             }
@@ -908,7 +1028,7 @@ class TaskImportExportController extends Controller
                                 if ($category === Task::CATEGORY_SSO_OPEN) {
                                     $updatePayload['confirm_to'] = $confirmTo;
                                 }
-                                if ($category === Task::CATEGORY_BAA || $category === Task::CATEGORY_SSO_OPEN || $category === Task::CATEGORY_CONTRACT_VERIFICATION) {
+                                if ($category === Task::CATEGORY_BAA || $category === Task::CATEGORY_SSO_OPEN) {
                                     $updatePayload['status'] = $status;
                                     if ($status === Task::STATUS_APPROVED && ! $existing->confirmed_at) {
                                         $updatePayload['completed_at'] = now();
@@ -953,29 +1073,39 @@ class TaskImportExportController extends Controller
                                     $updatePayload['kategori_segmen'] = $kategoriSegmen;
                                 }
 
-                                // Verifikasi Kontrak: tangani transisi status approved vs on process / send back
+                                // Verifikasi Kontrak: status pengerjaan strictly mengikuti Kolom G (STATUS VERIFIKASI: APPROVED vs SEND BACK)
                                 if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
-                                    if ($status === Task::STATUS_APPROVED) {
-                                        $updatePayload['status'] = Task::STATUS_APPROVED;
-                                        if (! $existing->confirmed_at) {
+                                    $hasStatusVerifCol = isset($columnMap['status_verifikasi']) && $columnMap['status_verifikasi'] !== null;
+                                    $statusVerif = $mapped['status_verifikasi'] ?? $normStatusVerif ?? null;
+
+                                    if ($hasStatusVerifCol) {
+                                        if ($statusVerif === 'APPROVED') {
+                                            $updatePayload['status'] = Task::STATUS_APPROVED;
+                                            if (! $existing->confirmed_at) {
+                                                $updatePayload['completed_at'] = now();
+                                                $updatePayload['confirmed_at'] = now();
+                                                $updatePayload['confirmed_by'] = Auth::id() ?: $targetUserId;
+                                                $updatePayload['reviewed_at'] = now();
+                                                $updatePayload['admin_notes'] = $existing->admin_notes ?: 'Disetujui otomatis dari status verifikasi import (APPROVED).';
+                                            }
+                                        } else {
+                                            // Kolom G adalah SEND BACK atau selain APPROVED -> Belum Selesai (Pending)
+                                            $updatePayload['status'] = Task::STATUS_PENDING;
+                                            $updatePayload['confirmed_at'] = null;
+                                            $updatePayload['confirmed_by'] = null;
+                                            $updatePayload['completed_at'] = null;
+                                            $updatePayload['reviewed_at'] = null;
+                                        }
+                                    } else {
+                                        // Fallback untuk template/file tanpa kolom STATUS VERIFIKASI
+                                        $updatePayload['status'] = $status;
+                                        if ($status === Task::STATUS_APPROVED && ! $existing->confirmed_at) {
                                             $updatePayload['completed_at'] = now();
                                             $updatePayload['confirmed_at'] = now();
                                             $updatePayload['confirmed_by'] = Auth::id() ?: $targetUserId;
                                             $updatePayload['reviewed_at'] = now();
                                             $updatePayload['admin_notes'] = $existing->admin_notes ?: 'Disetujui otomatis dari status import (Done/Selesai).';
                                         }
-                                    } elseif ($existing->status === Task::STATUS_APPROVED) {
-                                        // Kontrak yang tadinya approved tapi sekarang On Process / SEND BACK dikembalikan ke belum selesai
-                                        $updatePayload['status'] = $status;
-                                        $updatePayload['completed_at'] = null;
-                                        $updatePayload['confirmed_at'] = null;
-                                        $updatePayload['confirmed_by'] = null;
-                                        $updatePayload['reviewed_at'] = null;
-                                    } elseif (in_array($existing->status, [Task::STATUS_IN_PROGRESS, Task::STATUS_SUBMITTED], true) && $status === Task::STATUS_PENDING) {
-                                        // SEND BACK biasa tidak menimpa in_progress/submitted sales
-                                        $updatePayload['status'] = $existing->status;
-                                    } else {
-                                        $updatePayload['status'] = $status;
                                     }
 
                                     if (! empty($rawStatus)) {
@@ -1050,7 +1180,29 @@ class TaskImportExportController extends Controller
                             'confirm_to' => $confirmTo,
                         ];
 
-                        if (($category === Task::CATEGORY_BAA || $category === Task::CATEGORY_SSO_OPEN || $category === Task::CATEGORY_CONTRACT_VERIFICATION) && $status === Task::STATUS_APPROVED) {
+                        if ($category === Task::CATEGORY_CONTRACT_VERIFICATION) {
+                            $hasStatusVerifCol = isset($columnMap['status_verifikasi']) && $columnMap['status_verifikasi'] !== null;
+                            $statusVerif = $mapped['status_verifikasi'] ?? $normStatusVerif ?? null;
+
+                            if ($hasStatusVerifCol) {
+                                if ($statusVerif === 'APPROVED') {
+                                    $newTaskPayload['completed_at'] = now();
+                                    $newTaskPayload['confirmed_at'] = now();
+                                    $newTaskPayload['confirmed_by'] = Auth::id() ?: $targetUserId;
+                                    $newTaskPayload['reviewed_at'] = now();
+                                    $newTaskPayload['admin_notes'] = 'Disetujui otomatis dari status verifikasi import (APPROVED).';
+                                }
+                            } else {
+                                // Fallback untuk template/file tanpa kolom STATUS VERIFIKASI
+                                if ($status === Task::STATUS_APPROVED) {
+                                    $newTaskPayload['completed_at'] = now();
+                                    $newTaskPayload['confirmed_at'] = now();
+                                    $newTaskPayload['confirmed_by'] = Auth::id() ?: $targetUserId;
+                                    $newTaskPayload['reviewed_at'] = now();
+                                    $newTaskPayload['admin_notes'] = 'Disetujui otomatis dari status import Excel (Done/Selesai).';
+                                }
+                            }
+                        } elseif (($category === Task::CATEGORY_BAA || $category === Task::CATEGORY_SSO_OPEN) && $status === Task::STATUS_APPROVED) {
                             $newTaskPayload['completed_at'] = now();
                             $newTaskPayload['confirmed_at'] = now();
                             $newTaskPayload['confirmed_by'] = Auth::id() ?: $targetUserId;
@@ -1084,6 +1236,9 @@ class TaskImportExportController extends Controller
                         }
 
                         $newTask = Task::create($newTaskPayload);
+                        if ($contractKey) {
+                            $importedContractKeys[$contractKey] = $newTask->id;
+                        }
 
                         $insertedCount++;
                         $distribution[$targetUserName] = ($distribution[$targetUserName] ?? 0) + 1;
@@ -1104,11 +1259,26 @@ class TaskImportExportController extends Controller
                 }
             }
 
+            // Khusus Verifikasi Kontrak dengan aksi update: sinkronkan data agar mencerminkan file monitoring terbaru
+            // Data yang sudah tidak ada di file (data berkurang) otomatis dihapus agar total data selalu presisi mengikuti file
+            $prunedCount = 0;
+            if ($targetCategory === Task::CATEGORY_CONTRACT_VERIFICATION && $duplicateAction === 'update' && ! empty($importedDocNumbers)) {
+                $staleTaskIds = Task::where('category', Task::CATEGORY_CONTRACT_VERIFICATION)
+                    ->pluck('id', 'document_number')
+                    ->filter(fn ($id, $doc) => ! isset($importedDocNumbers[$doc]))
+                    ->values()
+                    ->all();
+
+                if (! empty($staleTaskIds)) {
+                    $prunedCount = Task::whereIn('id', $staleTaskIds)->delete();
+                }
+            }
+
             $failedCount = count($errors);
             $catLabel = $targetCategory ? strtoupper($targetCategory) : 'SEMUA';
             if ($targetCategory === Task::CATEGORY_CONTRACT_VERIFICATION) {
                 $importedTotal = $insertedCount + $updatedCount;
-                $summary = "Import massal kategori {$catLabel}: {$totalRowsRead} baris dibaca, {$skippedEmptyCount} dilewati (kosong), {$importedTotal} berhasil diimpor ({$insertedCount} ditambahkan, {$updatedCount} diperbarui, {$unchangedCount} tidak berubah, {$skippedCount} duplikat), {$failedCount} gagal";
+                $summary = "Import massal kategori {$catLabel}: {$totalRowsRead} baris dibaca, {$skippedEmptyCount} dilewati (kosong), {$importedTotal} berhasil diimpor ({$insertedCount} ditambahkan, {$updatedCount} diperbarui, {$unchangedCount} tidak berubah".($prunedCount > 0 ? ", {$prunedCount} dihapus (tidak ada di file)" : '').", {$skippedCount} duplikat), {$failedCount} gagal";
             } else {
                 $summary = "Import massal kategori {$catLabel}: {$insertedCount} ditambahkan, {$updatedCount} diperbarui, {$unchangedCount} tidak berubah";
                 if ($skippedCount > 0) {
@@ -1154,6 +1324,8 @@ class TaskImportExportController extends Controller
             return back()->withInput()->withErrors(['file' => 'Terjadi kesalahan saat memproses data import: '.$e->getMessage()]);
         }
 
+        $totalSkipped = $skippedCount + $skippedEmptyCount + $skippedApprovedCount;
+
         if ($targetCategory === Task::CATEGORY_CONTRACT_VERIFICATION) {
             $importedTotal = $insertedCount + $updatedCount;
             $failedCount = count($errors);
@@ -1164,6 +1336,7 @@ class TaskImportExportController extends Controller
                 .($skippedApprovedCount > 0 ? "{$skippedApprovedCount} dilewati (APPROVED), " : '')
                 ."{$importedTotal} berhasil diimpor ({$insertedCount} baru, {$updatedCount} diperbarui"
                 .($unchangedCount > 0 ? ", {$unchangedCount} tidak berubah" : '')
+                .($prunedCount > 0 ? ", {$prunedCount} dihapus karena tidak ada di file" : '')
                 .'), '
                 ."{$skippedCount} duplikat, "
                 ."dan {$failedCount} gagal.";
@@ -1172,18 +1345,25 @@ class TaskImportExportController extends Controller
                 $feedback .= ' Alasan kegagalan: '.implode(' | ', array_slice($errors, 0, 5)).($failedCount > 5 ? ' ...' : '');
             }
         } else {
-            $feedback = ($isSbuFormat ? 'File Monitoring SBU terdeteksi. ' : '')."Import data berhasil! Total {$insertedCount} tugas baru ditambahkan";
-            if ($updatedCount > 0) {
-                $feedback .= ", {$updatedCount} diperbarui";
-            }
-            if ($unchangedCount > 0) {
-                $feedback .= ", {$unchangedCount} tidak berubah";
-            }
-            if ($skippedCount > 0) {
-                $feedback .= ", {$skippedCount} dilewati (duplikat)";
-            }
+            $feedback = ($isSbuFormat ? 'File Monitoring SBU terdeteksi. ' : '')
+                ."Hasil import: {$insertedCount} baru, {$updatedCount} diperbarui, {$unchangedCount} tidak berubah, {$totalSkipped} dilewati";
             if ($importedCommentsCount > 0) {
                 $feedback .= ", {$importedCommentsCount} komentar terisi";
+            }
+            if (! empty($skippedReasons)) {
+                $reasonsSummary = [];
+                if ($skippedCount > 0) {
+                    $reasonsSummary[] = "{$skippedCount} duplikat";
+                }
+                if ($skippedEmptyCount > 0) {
+                    $reasonsSummary[] = "{$skippedEmptyCount} baris kosong/header";
+                }
+                if ($skippedApprovedCount > 0) {
+                    $reasonsSummary[] = "{$skippedApprovedCount} status APPROVED";
+                }
+                if (! empty($reasonsSummary)) {
+                    $feedback .= ' (Alasan dilewati: '.implode(', ', $reasonsSummary).')';
+                }
             }
             $feedback .= '.';
         }
@@ -1208,8 +1388,10 @@ class TaskImportExportController extends Controller
             'inserted' => $insertedCount,
             'updated' => $updatedCount,
             'unchanged' => $unchangedCount,
-            'duplicate' => $skippedCount,
+            'skipped' => $totalSkipped,
             'skipped_duplicate' => $skippedCount,
+            'skipped_reasons' => $skippedReasons,
+            'duplicate' => $skippedCount,
             'failed' => count($errors),
             'errors' => $errors,
         ];
@@ -1219,14 +1401,16 @@ class TaskImportExportController extends Controller
                 ->with('success', $feedback)
                 ->with('import_summary', $importSummary)
                 ->with('import_errors', $errors)
-                ->with('import_warnings', $importWarnings);
+                ->with('import_warnings', $importWarnings)
+                ->with('import_skipped', $skippedReasons);
         }
 
         return redirect()->route('tasks.index')
             ->with('success', $feedback)
             ->with('import_summary', $importSummary)
             ->with('import_errors', $errors)
-            ->with('import_warnings', $importWarnings);
+            ->with('import_warnings', $importWarnings)
+            ->with('import_skipped', $skippedReasons);
     }
 
     /**
@@ -1864,5 +2048,720 @@ class TaskImportExportController extends Controller
         }
 
         return implode(' | ', $parts);
+    }
+
+    /**
+     * Save uploaded Kontrak Exp file temporarily and build a dry-run preview before execution.
+     */
+    protected function prepareKontrakExpPreview(
+        \Illuminate\Http\UploadedFile $file,
+        string $realPath,
+        string $fileExtension,
+        ?int $defaultUserId,
+        ?string $sourceCategory,
+        Request $request
+    ): RedirectResponse {
+        $previewDir = storage_path('app/import_previews');
+        if (! is_dir($previewDir)) {
+            @mkdir($previewDir, 0775, true);
+        }
+
+        $token = (string) Str::uuid();
+        $ext = $fileExtension ?: 'csv';
+        $tempPath = $previewDir.DIRECTORY_SEPARATOR.$token.'.'.$ext;
+
+        if (! @copy($realPath, $tempPath)) {
+            return back()->withInput()->withErrors(['file' => 'Gagal menyimpan file sementara untuk pratinjau.']);
+        }
+
+        $previewResult = $this->executeKontrakExpFromPrepared(
+            $tempPath,
+            $ext,
+            $defaultUserId,
+            $sourceCategory,
+            true,
+            $token,
+            $file->getClientOriginalName()
+        );
+
+        if ($previewResult instanceof RedirectResponse && $previewResult->getSession()?->has('errors')) {
+            @unlink($tempPath);
+
+            return $previewResult;
+        }
+
+        $request->session()->put("kontrak_exp_preview_files.{$token}", [
+            'temp_path' => $tempPath,
+            'file_extension' => $ext,
+            'default_user_id' => $defaultUserId,
+            'source_category' => $sourceCategory,
+            'original_name' => $file->getClientOriginalName(),
+        ]);
+
+        return $previewResult;
+    }
+
+    /**
+     * Run Kontrak Exp CSV/Excel synchronization (dry-run preview or transactional execution).
+     */
+    protected function executeKontrakExpFromPrepared(
+        string $filePath,
+        string $fileExtension,
+        ?int $defaultUserId,
+        ?string $sourceCategory,
+        bool $dryRun,
+        ?string $previewToken = null,
+        ?string $originalName = null
+    ): RedirectResponse {
+        $sbuMapper = new SbuSheetMapper;
+        $isCsvFile = in_array(strtolower($fileExtension), ['csv', 'txt'], true);
+
+        $headerRowIndex = null;
+        $headerRow = [];
+        $inMemoryRows = null;
+
+        if ($isCsvFile) {
+            $previewRows = $this->readCsvPreviewRows($filePath, 35);
+            $headerRowIndex = $sbuMapper->findHeaderRowIndex($previewRows, Task::CATEGORY_KONTRAK_EXP);
+            if ($headerRowIndex === null) {
+                return back()->withInput()->withErrors([
+                    'file' => "Import ditolak: Baris header kolom (SID / Nomor Kontrak / Nama Pelanggan) tidak ditemukan di file CSV.",
+                ]);
+            }
+            $headerRow = $previewRows[$headerRowIndex];
+            $rowChunks = $this->streamCsvRowChunks($filePath, $headerRowIndex + 1, 500);
+        } else {
+            $spreadsheet = IOFactory::load($filePath);
+            $sheetNames = $spreadsheet->getSheetNames();
+            $sheet = null;
+            foreach ($sheetNames as $sName) {
+                if ($this->detectCategoryFromSheetTitle($sName) === Task::CATEGORY_KONTRAK_EXP) {
+                    $sheet = $spreadsheet->getSheetByName($sName);
+                    break;
+                }
+            }
+            if (! $sheet) {
+                $sheet = $spreadsheet->getSheet(0);
+            }
+            $inMemoryRows = $sheet->toArray(null, true, false, false);
+            $headerRowIndex = $sbuMapper->findHeaderRowIndex($inMemoryRows, Task::CATEGORY_KONTRAK_EXP);
+            if ($headerRowIndex === null) {
+                return back()->withInput()->withErrors([
+                    'file' => 'Import ditolak: Baris header kolom tidak ditemukan di sheet.',
+                ]);
+            }
+            $headerRow = $inMemoryRows[$headerRowIndex];
+            $sliced = array_slice($inMemoryRows, $headerRowIndex + 1, null, true);
+            $rowChunks = array_chunk($sliced, 500, true);
+        }
+
+        $isSbuFormat = $sbuMapper->detectFormat($headerRow) === 'sbu';
+        $columnMap = $isSbuFormat ? $sbuMapper->buildColumnMap($headerRow, Task::CATEGORY_KONTRAK_EXP) : [];
+
+        // Build user lookup maps
+        $allUsers = User::all();
+        $usersByEmail = [];
+        $usersByNip = [];
+        $usersByName = [];
+        $usersByFirstName = [];
+        foreach ($allUsers as $u) {
+            if ($u->email) {
+                $usersByEmail[strtolower(trim($u->email))] = $u;
+            }
+            if ($u->nip) {
+                $usersByNip[strtolower(trim($u->nip))] = $u;
+            }
+            $cleanName = strtolower(preg_replace('/\s+/', ' ', trim($u->name)));
+            $usersByName[$cleanName] = $u;
+            $parts = explode(' ', $cleanName);
+            $firstName = $parts[0] ?? '';
+            if ($firstName && strlen($firstName) >= 3) {
+                $usersByFirstName[$firstName] = ! array_key_exists($firstName, $usersByFirstName) ? $u : false;
+            }
+        }
+
+        $resolveUser = function (?string $userIdentifier) use ($allUsers, $usersByEmail, $usersByNip, $usersByName, $usersByFirstName, $defaultUserId): array {
+            $cleanIdent = strtolower(trim((string) $userIdentifier));
+            $cleanIdent = preg_replace('/\s*\([^)]*\)/', '', $cleanIdent);
+            $cleanIdent = preg_replace('/[^a-z0-9\s]/', ' ', $cleanIdent);
+            $cleanIdent = preg_replace('/\s+/', ' ', trim($cleanIdent));
+            $isInternalSales = in_array($cleanIdent, ['iconnet', 'internal'], true);
+
+            $targetUser = null;
+            if ($cleanIdent !== '' && ! $isInternalSales) {
+                if (isset($usersByEmail[$cleanIdent])) {
+                    $targetUser = $usersByEmail[$cleanIdent];
+                } elseif (isset($usersByNip[$cleanIdent])) {
+                    $targetUser = $usersByNip[$cleanIdent];
+                } elseif (isset($usersByName[$cleanIdent])) {
+                    $targetUser = $usersByName[$cleanIdent];
+                } else {
+                    foreach ($usersByName as $uname => $u) {
+                        if (str_contains($cleanIdent, $uname) || str_contains($uname, $cleanIdent)) {
+                            $targetUser = $u;
+                            break;
+                        }
+                    }
+                    if (! $targetUser) {
+                        $identFirstWord = explode(' ', $cleanIdent)[0] ?? '';
+                        if ($identFirstWord && ! empty($usersByFirstName[$identFirstWord])) {
+                            $targetUser = $usersByFirstName[$identFirstWord];
+                        }
+                    }
+                    if (! $targetUser) {
+                        $identWords = array_values(array_filter(explode(' ', $cleanIdent)));
+                        if (count($identWords) >= 2) {
+                            foreach ($usersByName as $cleanUName => $u) {
+                                $userWords = array_values(array_filter(explode(' ', $cleanUName)));
+                                if (count($identWords) <= count($userWords)) {
+                                    $allMatch = true;
+                                    $exactCount = 0;
+                                    foreach ($identWords as $idx => $iw) {
+                                        $uw = $userWords[$idx];
+                                        if ($iw === $uw) {
+                                            $exactCount++;
+                                        } elseif (strlen($iw) <= 2 && str_starts_with($uw, $iw)) {
+                                        } elseif (str_starts_with($uw, $iw) || str_starts_with($iw, $uw)) {
+                                        } else {
+                                            $allMatch = false;
+                                            break;
+                                        }
+                                    }
+                                    if ($allMatch && ($exactCount >= 1 || count($identWords) >= 2)) {
+                                        $targetUser = $u;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (! $targetUser) {
+                        $bestSimilarity = 0.0;
+                        $bestMatchUser = null;
+                        foreach ($usersByName as $cleanUName => $u) {
+                            similar_text($cleanIdent, $cleanUName, $percent);
+                            if ($percent > $bestSimilarity) {
+                                $bestSimilarity = $percent;
+                                $bestMatchUser = $u;
+                            }
+                        }
+                        if ($bestMatchUser && $bestSimilarity >= 90.0) {
+                            $targetUser = $bestMatchUser;
+                        }
+                    }
+                }
+            }
+
+            if ($targetUser) {
+                return [$targetUser->id, $targetUser->name];
+            }
+            if ($isInternalSales) {
+                return [$defaultUserId ?: Auth::id(), $userIdentifier ?: 'INTERNAL'];
+            }
+            $fallbackId = $defaultUserId ?: Auth::id();
+            $fallbackUser = $allUsers->firstWhere('id', $fallbackId);
+
+            return [$fallbackId, $fallbackUser ? $fallbackUser->name : 'Admin'];
+        };
+
+        $existingTasks = Task::where('category', Task::CATEGORY_KONTRAK_EXP)->get();
+        $existingById = $existingTasks->keyBy('id');
+
+        $insertedCount = 0;
+        $updatedCount = 0;
+        $unchangedCount = 0;
+        $skippedEmptyCount = 0;
+        $totalRowsRead = 0;
+        $syncedTaskIds = [];
+        $importedContractKeys = [];
+        $importedSidKeys = [];
+        $docNumberOccurrences = [];
+        $exactKeyOccurrences = [];
+        $detailRecords = [];
+        $errors = [];
+        $distribution = [];
+        $currentSectionKp = null;
+
+        $csvStats = [
+            'total' => 0,
+            'done' => 0,
+            'on_process' => 0,
+            'pln' => 0,
+            'publik' => 0,
+            'by_kp' => [
+                Task::KP_SURABAYA => 0,
+                Task::KP_MALANG => 0,
+                Task::KP_MADIUN => 0,
+                Task::KP_JEMBER => 0,
+                Task::KP_INTERNAL => 0,
+            ],
+        ];
+
+        $processRows = function () use (
+            &$rowChunks,
+            $sbuMapper,
+            $isSbuFormat,
+            $columnMap,
+            $resolveUser,
+            $existingTasks,
+            $existingById,
+            $dryRun,
+            &$insertedCount,
+            &$updatedCount,
+            &$unchangedCount,
+            &$skippedEmptyCount,
+            &$totalRowsRead,
+            &$syncedTaskIds,
+            &$importedContractKeys,
+            &$importedSidKeys,
+            &$docNumberOccurrences,
+            &$exactKeyOccurrences,
+            &$detailRecords,
+            &$errors,
+            &$distribution,
+            &$currentSectionKp,
+            &$csvStats,
+            $allUsers
+        ): void {
+            foreach ($rowChunks as $chunk) {
+                foreach ($chunk as $i => $row) {
+                    $rowNum = $i + 1;
+                    $totalRowsRead++;
+
+                    $nonEmptyCells = array_values(array_filter(array_map(function ($v) {
+                        return trim(preg_replace('/^[\s\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+|[\s\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+$/u', '', (string) ($v ?? '')));
+                    }, $row), fn ($v) => $v !== ''));
+
+                    if (count($nonEmptyCells) <= 2 && ! empty($nonEmptyCells[0]) && preg_match('/^kp\s+(surabaya|malang|madiun|jember)\b/i', $nonEmptyCells[0], $kpMatch)) {
+                        $currentSectionKp = strtolower($kpMatch[1]);
+                        $skippedEmptyCount++;
+
+                        continue;
+                    }
+
+                    if ($sbuMapper->isRowEmpty($row)) {
+                        $skippedEmptyCount++;
+
+                        continue;
+                    }
+
+                    if ($isSbuFormat) {
+                        $mapped = $sbuMapper->mapRow($row, $columnMap, Task::CATEGORY_KONTRAK_EXP);
+                        if ($mapped === null) {
+                            $skippedEmptyCount++;
+
+                            continue;
+                        }
+
+                        $docNumber = $mapped['document_number'];
+                        $title = $mapped['title'];
+                        $description = $mapped['description'];
+                        $customerName = $mapped['customer_name'];
+                        $serviceType = $mapped['service_type'];
+                        $kp = $mapped['kp'] ?: $currentSectionKp;
+                        $kategoriSegmen = $mapped['kategori_segmen'];
+                        $priority = $mapped['priority'];
+                        $rawStatus = $mapped['raw_status'] ?? null;
+                        $status = $mapped['status'] ?? Task::STATUS_IN_PROGRESS;
+                        $parsedStartDate = $mapped['start_date'];
+                        $parsedDueDate = $mapped['due_date'];
+                        $userIdentifier = $mapped['sales_identifier'];
+                        $comments = $mapped['comments'] ?? null;
+                        $idPelanggan = $mapped['id_pelanggan'] ?? null;
+                        $isContractLevel = $mapped['is_contract_level'] ?? false;
+                        $nomorKontrakLama = $mapped['nomor_kontrak_lama'] ?? null;
+                    } else {
+                        $docNumber = trim((string) ($row[1] ?? ''));
+                        $title = trim((string) ($row[2] ?? ''));
+                        $userIdentifier = trim((string) ($row[3] ?? ''));
+                        $customerName = trim((string) ($row[4] ?? ''));
+                        $serviceType = trim((string) ($row[5] ?? ''));
+                        $priority = strtolower(trim((string) ($row[6] ?? 'medium')));
+                        $startDate = trim((string) ($row[7] ?? ''));
+                        $dueDate = trim((string) ($row[8] ?? ''));
+                        $description = trim((string) ($row[9] ?? ''));
+                        if ($docNumber === '' && $customerName === '') {
+                            $skippedEmptyCount++;
+
+                            continue;
+                        }
+                        if ($docNumber === '') {
+                            $docNumber = 'KTR-'.preg_replace('/[^a-zA-Z0-9]/', '', $customerName);
+                        }
+                        $title = $title ?: ('Kontrak Exp - '.$docNumber);
+                        $kp = $currentSectionKp;
+                        $kategoriSegmen = Task::SEGMEN_PUBLIK;
+                        $status = Task::STATUS_IN_PROGRESS;
+                        $rawStatus = null;
+                        $parsedStartDate = $startDate ? ($sbuMapper->tryParseDate($startDate) ?: Carbon::parse($startDate)->toDateString()) : null;
+                        $parsedDueDate = $dueDate ? ($sbuMapper->tryParseDate($dueDate) ?: Carbon::parse($dueDate)->toDateString()) : Carbon::today()->addDays(7)->toDateString();
+                        $comments = null;
+                        $idPelanggan = null;
+                        $isContractLevel = false;
+                        $nomorKontrakLama = null;
+                        if (! in_array($priority, ['low', 'medium', 'high', 'urgent'], true)) {
+                            $priority = 'medium';
+                        }
+                    }
+
+                    // Track CSV statistics
+                    $csvStats['total']++;
+                    if ($status === Task::STATUS_APPROVED) {
+                        $csvStats['done']++;
+                    } else {
+                        $csvStats['on_process']++;
+                    }
+                    if ($kategoriSegmen === Task::SEGMEN_PLN) {
+                        $csvStats['pln']++;
+                    } else {
+                        $csvStats['publik']++;
+                    }
+                    if ($kp && isset($csvStats['by_kp'][$kp])) {
+                        $csvStats['by_kp'][$kp]++;
+                    }
+
+                    // Track document_number occurrences for conflict reporting (Rule 8)
+                    $docKeyLower = mb_strtolower(trim((string) $docNumber));
+                    $docNumberOccurrences[$docKeyLower][] = [
+                        'row' => $rowNum,
+                        'document_number' => $docNumber,
+                        'customer_name' => $customerName ?: '-',
+                        'kp' => $kp ? strtoupper($kp) : '-',
+                    ];
+
+                    [$targetUserId, $targetUserName] = $resolveUser($userIdentifier);
+
+                    // Match existing task using the exact existing Kontrak Exp key logic
+                    $existing = null;
+                    $contractKey = null;
+                    if ($isContractLevel) {
+                        $cleanContract = trim((string) ($nomorKontrakLama ?: $docNumber));
+                        $cleanCustomer = trim((string) $customerName);
+                        $contractKey = mb_strtolower($cleanContract.'|'.$cleanCustomer);
+
+                        if (isset($importedContractKeys[$contractKey])) {
+                            $existing = $existingById->get($importedContractKeys[$contractKey]);
+                        } else {
+                            $existing = $existingTasks->first(function (Task $t) use ($cleanCustomer, $cleanContract) {
+                                return mb_strtolower(trim((string) $t->customer_name)) === mb_strtolower($cleanCustomer)
+                                    && mb_strtolower(trim((string) $t->document_number)) === mb_strtolower($cleanContract);
+                            });
+                        }
+                    } else {
+                        if (isset($importedSidKeys[$docNumber])) {
+                            $existing = $existingById->get($importedSidKeys[$docNumber]);
+                        } else {
+                            $existing = $existingTasks->first(fn (Task $t) => trim((string) $t->document_number) === $docNumber);
+                        }
+                    }
+
+                    $exactKey = mb_strtolower(trim((string) $docNumber).'|'.trim((string) $customerName));
+                    $exactKeyOccurrences[$exactKey][] = [
+                        'row' => $rowNum,
+                        'document_number' => $docNumber,
+                        'customer_name' => $customerName ?: '-',
+                    ];
+
+                    if ($existing) {
+                        $syncedTaskIds[$existing->id] = true;
+                        if ($contractKey) {
+                            $importedContractKeys[$contractKey] = $existing->id;
+                        } else {
+                            $importedSidKeys[$docNumber] = $existing->id;
+                        }
+
+                        $updatePayload = [
+                            'user_id' => $targetUserId,
+                            'title' => $title,
+                            'description' => $description ?: $existing->description,
+                            'customer_name' => $customerName ?: $existing->customer_name,
+                            'service_type' => $serviceType ?: $existing->service_type,
+                            'priority' => $priority,
+                            'start_date' => $parsedStartDate ?: $existing->start_date,
+                            'due_date' => $parsedDueDate ?: $existing->due_date,
+                            'sales_name' => $userIdentifier ?: $existing->sales_name,
+                            'status' => $status,
+                        ];
+
+                        if ($idPelanggan !== null && $idPelanggan !== '') {
+                            $updatePayload['id_pelanggan'] = $idPelanggan;
+                        }
+                        if ($kp) {
+                            $updatePayload['kp'] = $kp;
+                        }
+                        if ($kategoriSegmen) {
+                            $updatePayload['kategori_segmen'] = $kategoriSegmen;
+                        }
+                        if (! empty($comments) && empty(trim((string) $existing->comments))) {
+                            $updatePayload['comments'] = $comments;
+                            $updatePayload['comment_updated_by'] = Auth::id();
+                            $updatePayload['comment_updated_at'] = now();
+                        }
+                        if ($status === Task::STATUS_APPROVED) {
+                            if (! $existing->confirmed_at) {
+                                $updatePayload['completed_at'] = now();
+                                $updatePayload['confirmed_at'] = now();
+                                $updatePayload['confirmed_by'] = Auth::id() ?: $targetUserId;
+                                $updatePayload['reviewed_at'] = now();
+                                $updatePayload['admin_notes'] = $existing->admin_notes ?: 'Disetujui otomatis dari status import (Done)';
+                            }
+                        } else {
+                            $updatePayload['completed_at'] = null;
+                            $updatePayload['confirmed_at'] = null;
+                            $updatePayload['confirmed_by'] = null;
+                            $updatePayload['reviewed_at'] = null;
+                            $updatePayload['done_marked_at'] = null;
+                            $updatePayload['done_marked_by'] = null;
+                        }
+                        if (! empty($rawStatus)) {
+                            $updatePayload['submission_notes'] = "[Status Excel: {$rawStatus}]";
+                        }
+
+                        $clone = clone $existing;
+                        $clone->fill($updatePayload);
+                        $dirty = $clone->getDirty();
+
+                        $changedFields = [];
+                        foreach ($dirty as $field => $newValue) {
+                            if (in_array($field, ['id', 'created_at', 'updated_at', 'comment_updated_at', 'comment_updated_by', 'completed_at', 'confirmed_at', 'confirmed_by', 'reviewed_at'], true)) {
+                                continue;
+                            }
+                            $oldValue = $existing->getOriginal($field);
+                            if (! $this->areValuesDifferent($field, $oldValue, $newValue)) {
+                                continue;
+                            }
+                            $changedFields[] = [
+                                'task_id' => $existing->id,
+                                'customer_name' => $existing->customer_name ?: $customerName,
+                                'sid' => $existing->document_number ?: $docNumber,
+                                'change_type' => 'updated',
+                                'field' => $field,
+                                'field_label' => $this->formatFieldLabel($field),
+                                'old_value' => $this->formatFieldValueForLog($field, $oldValue, $allUsers),
+                                'new_value' => $this->formatFieldValueForLog($field, $newValue, $allUsers),
+                            ];
+                        }
+
+                        if (! empty($changedFields)) {
+                            if (! $dryRun) {
+                                $existing->fill($updatePayload);
+                                $existing->save();
+                                foreach ($changedFields as $cf) {
+                                    $detailRecords[] = $cf;
+                                }
+                            }
+                            $updatedCount++;
+                            $distribution[$targetUserName] = ($distribution[$targetUserName] ?? 0) + 1;
+                        } else {
+                            $unchangedCount++;
+                        }
+                    } else {
+                        if (! $dryRun) {
+                            $newTaskPayload = [
+                                'user_id' => $targetUserId,
+                                'assigned_by' => Auth::id(),
+                                'category' => Task::CATEGORY_KONTRAK_EXP,
+                                'document_number' => $docNumber,
+                                'title' => $title,
+                                'description' => $description,
+                                'customer_name' => $customerName,
+                                'id_pelanggan' => $idPelanggan ?: null,
+                                'kp' => $kp,
+                                'kategori_segmen' => $kategoriSegmen,
+                                'service_type' => $serviceType,
+                                'priority' => $priority,
+                                'status' => $status,
+                                'rp_exception' => 0,
+                                'harga_baru' => 0,
+                                'start_date' => $parsedStartDate,
+                                'due_date' => $parsedDueDate,
+                                'sales_name' => $userIdentifier,
+                            ];
+
+                            if ($status === Task::STATUS_APPROVED) {
+                                $newTaskPayload['completed_at'] = now();
+                                $newTaskPayload['confirmed_at'] = now();
+                                $newTaskPayload['confirmed_by'] = Auth::id() ?: $targetUserId;
+                                $newTaskPayload['reviewed_at'] = now();
+                                $newTaskPayload['admin_notes'] = 'Disetujui otomatis dari status import (Done)';
+                            }
+                            if (! empty($comments)) {
+                                $newTaskPayload['comments'] = $comments;
+                                $newTaskPayload['comment_updated_by'] = Auth::id();
+                                $newTaskPayload['comment_updated_at'] = now();
+                            }
+                            if (! empty($rawStatus)) {
+                                $newTaskPayload['submission_notes'] = "[Status Excel: {$rawStatus}]";
+                            }
+
+                            $newTask = Task::create($newTaskPayload);
+                            $existingTasks->push($newTask);
+                            $existingById->put($newTask->id, $newTask);
+                            $syncedTaskIds[$newTask->id] = true;
+                            if ($contractKey) {
+                                $importedContractKeys[$contractKey] = $newTask->id;
+                            } else {
+                                $importedSidKeys[$docNumber] = $newTask->id;
+                            }
+
+                            $detailRecords[] = [
+                                'task_id' => $newTask->id,
+                                'customer_name' => $newTask->customer_name ?: $customerName,
+                                'sid' => $newTask->document_number ?: $docNumber,
+                                'change_type' => 'added',
+                                'field' => 'task',
+                                'field_label' => 'Tugas Baru',
+                                'old_value' => null,
+                                'new_value' => $this->formatInitialTaskValue($newTask),
+                            ];
+                        } else {
+                            // Dry-run virtual ID to handle intra-CSV duplicates gracefully
+                            $virtualId = 'new_'.$rowNum;
+                            if ($contractKey) {
+                                $importedContractKeys[$contractKey] = $virtualId;
+                            } else {
+                                $importedSidKeys[$docNumber] = $virtualId;
+                            }
+                        }
+
+                        $insertedCount++;
+                        $distribution[$targetUserName] = ($distribution[$targetUserName] ?? 0) + 1;
+                    }
+                }
+            }
+        };
+
+        if ($dryRun) {
+            $processRows();
+        } else {
+            DB::beginTransaction();
+            try {
+                $processRows();
+
+                $staleTasks = $existingTasks->filter(fn (Task $t) => ! isset($syncedTaskIds[$t->id]));
+                $prunedCount = 0;
+                if ($staleTasks->isNotEmpty()) {
+                    $staleIds = $staleTasks->pluck('id')->all();
+                    foreach ($staleTasks as $st) {
+                        $detailRecords[] = [
+                            'task_id' => null,
+                            'customer_name' => $st->customer_name ?: '-',
+                            'sid' => $st->document_number ?: '-',
+                            'change_type' => 'deleted',
+                            'field' => 'task',
+                            'field_label' => 'Dihapus (Tidak ada di CSV)',
+                            'old_value' => $st->title ?: $st->document_number,
+                            'new_value' => null,
+                        ];
+                    }
+                    $prunedCount = Task::where('category', Task::CATEGORY_KONTRAK_EXP)
+                        ->whereIn('id', $staleIds)
+                        ->delete();
+                }
+
+                $summaryText = "Sinkronisasi Kontrak Exp: {$csvStats['total']} data CSV ({$csvStats['done']} selesai, {$csvStats['on_process']} on process, {$csvStats['pln']} PLN, {$csvStats['publik']} Publik) — {$insertedCount} baru, {$updatedCount} diperbarui, {$unchangedCount} tidak berubah, {$prunedCount} dihapus";
+
+                $activityLog = ActivityLogger::log(
+                    ActivityLogger::ACTION_IMPORT_DONE,
+                    $summaryText,
+                    null,
+                    null,
+                    null,
+                    null,
+                    ['category' => Task::CATEGORY_KONTRAK_EXP]
+                );
+
+                if ($activityLog && ! empty($detailRecords)) {
+                    $now = now();
+                    $rowsToInsert = [];
+                    foreach ($detailRecords as $rec) {
+                        $rec['activity_log_id'] = $activityLog->id;
+                        $rec['created_at'] = $now;
+                        $rec['updated_at'] = $now;
+                        $rowsToInsert[] = $rec;
+                    }
+                    foreach (array_chunk($rowsToInsert, 500) as $chunk) {
+                        ActivityLogDetail::insert($chunk);
+                    }
+                }
+
+                DB::commit();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+
+                return redirect()->route('tasks.import.view', $sourceCategory ? ['category' => $sourceCategory] : [])
+                    ->withErrors(['file' => 'Terjadi kesalahan saat sinkronisasi Kontrak Exp: '.$e->getMessage()]);
+            }
+        }
+
+        // Collect contract number conflicts (Rule 8: e.g. PT Paiton Energy vs Bendahara Desa Purworejo)
+        $conflicts = [];
+        foreach ($docNumberOccurrences as $occurrences) {
+            if (count($occurrences) > 1) {
+                $rowDesc = implode(' & ', array_map(fn ($o) => "Baris #{$o['row']} ({$o['customer_name']})", $occurrences));
+                $conflicts[] = "Nomor kontrak/dokumen sama '{$occurrences[0]['document_number']}': {$rowDesc}";
+            }
+        }
+
+        if ($dryRun) {
+            $staleTasks = $existingTasks->filter(fn (Task $t) => ! isset($syncedTaskIds[$t->id]));
+            $toDeleteList = $staleTasks->map(fn (Task $t) => [
+                'id' => $t->id,
+                'customer_name' => $t->customer_name ?: 'Tanpa Nama Pelanggan',
+                'document_number' => $t->document_number ?: '-',
+                'status' => $t->status === Task::STATUS_APPROVED ? 'Selesai' : 'On Process',
+                'kp' => $t->kp ? strtoupper($t->kp) : '-',
+            ])->values()->all();
+
+            $previewData = [
+                'token' => $previewToken,
+                'original_name' => $originalName ?: basename($filePath),
+                'inserted' => $insertedCount,
+                'updated' => $updatedCount,
+                'unchanged' => $unchangedCount,
+                'to_delete_count' => count($toDeleteList),
+                'to_delete' => $toDeleteList,
+                'skipped_empty' => $skippedEmptyCount,
+                'csv_stats' => $csvStats,
+                'conflicts' => $conflicts,
+            ];
+
+            return redirect()->route('tasks.import.view', $sourceCategory ? ['category' => $sourceCategory] : [])
+                ->with('kontrak_exp_preview', $previewData);
+        }
+
+        $kpSummaryParts = [];
+        foreach ($csvStats['by_kp'] as $kpKey => $kpCnt) {
+            $kpSummaryParts[] = ucfirst($kpKey).": {$kpCnt}";
+        }
+
+        $feedback = "Sinkronisasi Kontrak Exp selesai! Total CSV: {$csvStats['total']} tugas "
+            ."({$csvStats['done']} selesai, {$csvStats['on_process']} on process | "
+            ."PLN: {$csvStats['pln']}, Publik: {$csvStats['publik']} | "
+            .implode(', ', $kpSummaryParts).'). '
+            ."Hasil: {$insertedCount} baru, {$updatedCount} diperbarui, {$unchangedCount} tidak berubah, {$prunedCount} dihapus.";
+
+        if (! empty($conflicts)) {
+            $feedback .= ' Bentrok nomor kontrak (tetap diimpor): '.count($conflicts).' kasus.';
+        }
+
+        $importSummary = [
+            'rows_read' => $totalRowsRead,
+            'skipped_empty' => $skippedEmptyCount,
+            'imported' => $insertedCount + $updatedCount,
+            'inserted' => $insertedCount,
+            'updated' => $updatedCount,
+            'unchanged' => $unchangedCount,
+            'pruned' => $prunedCount,
+            'kontrak_exp_stats' => $csvStats,
+            'conflicts' => $conflicts,
+            'failed' => count($errors),
+            'errors' => $errors,
+        ];
+
+        return redirect()->route('tasks.category', Task::CATEGORY_KONTRAK_EXP)
+            ->with('success', $feedback)
+            ->with('import_summary', $importSummary)
+            ->with('import_errors', $errors);
     }
 }

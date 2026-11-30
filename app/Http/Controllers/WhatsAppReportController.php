@@ -22,7 +22,8 @@ class WhatsAppReportController extends Controller
             abort(403, 'Akses khusus administrator ICON.');
         }
 
-        $reportText = $reportService->generateReport();
+        $category = $request->query('category') ?: $request->input('category');
+        $reportText = $reportService->generateReport($category);
         $settings = [
             'opportunity_publik' => (float) ReportSetting::getValue('opportunity_publik', 0),
             'revenue_as_is_publik' => (float) ReportSetting::getValue('revenue_as_is_publik', 0),
@@ -35,12 +36,14 @@ class WhatsAppReportController extends Controller
                 'success' => true,
                 'report' => $reportText,
                 'settings' => $settings,
+                'category' => $category,
             ]);
         }
 
         return view('reports.whatsapp', [
             'reportText' => $reportText,
             'settings' => $settings,
+            'category' => $category,
         ]);
     }
 
@@ -59,6 +62,7 @@ class WhatsAppReportController extends Controller
             'revenue_as_is_publik' => ['nullable', 'numeric', 'min:0'],
             'opportunity_pln' => ['nullable', 'numeric', 'min:0'],
             'revenue_as_is_pln' => ['nullable', 'numeric', 'min:0'],
+            'category' => ['nullable', 'string'],
         ]);
 
         ReportSetting::setValue('opportunity_publik', $validated['opportunity_publik'] ?? 0);
@@ -76,7 +80,8 @@ class WhatsAppReportController extends Controller
             ['category' => 'report']
         );
 
-        $reportText = $reportService->generateReport();
+        $category = $validated['category'] ?? ($request->query('category') ?: $request->input('category'));
+        $reportText = $reportService->generateReport($category);
         $settings = [
             'opportunity_publik' => (float) ReportSetting::getValue('opportunity_publik', 0),
             'revenue_as_is_publik' => (float) ReportSetting::getValue('revenue_as_is_publik', 0),
@@ -89,6 +94,7 @@ class WhatsAppReportController extends Controller
             'message' => 'Angka laporan berhasil disimpan dan laporan diperbarui.',
             'report' => $reportText,
             'settings' => $settings,
+            'category' => $category,
         ]);
     }
 

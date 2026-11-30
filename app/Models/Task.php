@@ -108,6 +108,8 @@ class Task extends Model
 
     public const KP_JEMBER = 'jember';
 
+    public const KP_INTERNAL = 'internal';
+
     public const SEGMEN_PLN = 'pln';
 
     public const SEGMEN_PUBLIK = 'publik';
@@ -172,6 +174,7 @@ class Task extends Model
             self::KP_MALANG => 'Malang',
             self::KP_MADIUN => 'Madiun',
             self::KP_JEMBER => 'Jember',
+            self::KP_INTERNAL => 'Internal',
         ];
     }
 
@@ -234,6 +237,10 @@ class Task extends Model
     {
         if ($this->description && preg_match('/No\.?\s*Kontrak\s*:\s*([^\r\n]+)/i', $this->description, $matches)) {
             return trim($matches[1]);
+        }
+
+        if ($this->category === self::CATEGORY_KONTRAK_EXP && $this->document_number && ! is_numeric($this->document_number) && $this->document_number !== '-') {
+            return trim($this->document_number);
         }
 
         return null;
@@ -303,6 +310,38 @@ class Task extends Model
         }
 
         return null;
+    }
+
+    /**
+     * Check if task belongs to KP Internal (Kontrak Exp).
+     */
+    public function getIsInternalAttribute(): bool
+    {
+        return strtolower(trim((string) $this->kp)) === self::KP_INTERNAL;
+    }
+
+    /**
+     * Scope query to filter by KP, while always including internal tasks for Kontrak Exp.
+     */
+    public function scopeForKp(Builder $query, ?string $selectedKp, ?string $category = null): Builder
+    {
+        if (! $selectedKp) {
+            return $query;
+        }
+
+        $kp = strtolower(trim($selectedKp));
+
+        return $query->where(function (Builder $q) use ($kp, $category): void {
+            $q->whereRaw('LOWER(TRIM(kp)) = ?', [$kp]);
+            if ($category === self::CATEGORY_KONTRAK_EXP) {
+                $q->orWhereRaw('LOWER(TRIM(kp)) = ?', [self::KP_INTERNAL]);
+            } elseif ($category === null) {
+                $q->orWhere(function (Builder $sub): void {
+                    $sub->where('category', self::CATEGORY_KONTRAK_EXP)
+                        ->whereRaw('LOWER(TRIM(kp)) = ?', [self::KP_INTERNAL]);
+                });
+            }
+        });
     }
 
     /**

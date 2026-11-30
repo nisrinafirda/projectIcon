@@ -125,6 +125,7 @@ class DashboardController extends Controller
             Task::KP_MALANG => '#8B5CF6',
             Task::KP_MADIUN => '#F59E0B',
             Task::KP_JEMBER => '#10B981',
+            Task::KP_INTERNAL => '#6366F1',
         ];
 
         // Sidebar category order and dot colors
@@ -231,7 +232,13 @@ class DashboardController extends Controller
         $today = Carbon::today();
         $tomorrow = Carbon::tomorrow();
 
-        $userQuery = Task::where('user_id', $user->id);
+        $userQuery = Task::where(function ($q) use ($user): void {
+            $q->where('user_id', $user->id)
+                ->orWhere(function ($sub): void {
+                    $sub->where('category', Task::CATEGORY_KONTRAK_EXP)
+                        ->whereRaw('LOWER(TRIM(kp)) = ?', [Task::KP_INTERNAL]);
+                });
+        });
 
         $totalTasks = (clone $userQuery)->count();
         $pendingCount = (clone $userQuery)->where('status', Task::STATUS_PENDING)->count();

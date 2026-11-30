@@ -110,6 +110,8 @@
 
     <!-- Notification Toast & Copy Script -->
     <script>
+        const pageCategory = '{{ $category ?? "" }}';
+
         async function savePageReportSettings() {
             const oppPublik = document.getElementById('page_opp_publik')?.value || 0;
             const revPublik = document.getElementById('page_rev_publik')?.value || 0;
@@ -129,7 +131,8 @@
                         opportunity_publik: oppPublik,
                         revenue_as_is_publik: revPublik,
                         opportunity_pln: oppPln,
-                        revenue_as_is_pln: revPln
+                        revenue_as_is_pln: revPln,
+                        category: pageCategory
                     })
                 });
 
@@ -156,7 +159,11 @@
 
             // Fetch fresh report from server to ensure latest timestamp and data
             try {
-                const response = await fetch("{{ route('admin.report.whatsapp') }}", {
+                let fetchUrl = '{{ route('admin.report.whatsapp') }}';
+                if (pageCategory) {
+                    fetchUrl += '?category=' + encodeURIComponent(pageCategory);
+                }
+                const response = await fetch(fetchUrl, {
                     headers: {
                         'Accept': 'application/json',
                         'X-Requested-With': 'XMLHttpRequest'

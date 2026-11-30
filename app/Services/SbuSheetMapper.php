@@ -118,6 +118,10 @@ class SbuSheetMapper
         'keterangan' => ['keterangan'],
         'support' => ['suport dari ppb', 'support dari ppb', 'support'],
         'partner_contract_number' => ['nomor kontrak mitra', 'no kontrak mitra', 'kontrak mitra', 'nomor perjanjian mitra', 'no perjanjian mitra', 'perjanjian mitra', 'mitra'],
+        'nomor_kontrak_lama' => ['nomor kontrak lama', 'no kontrak lama', 'kontrak lama'],
+        'nomor_kontrak_baru' => ['nomor kontrak baru', 'no kontrak baru', 'kontrak baru'],
+        'tanggal_kontrak_berakhir' => ['tanggal kontrak berakhir', 'kontrak berakhir'],
+        'tanggal_kontrak_lama' => ['tanggal kontrak lama'],
         'nomor_kontrak' => ['nomor kontrak', 'no kontrak', 'nomor perjanjian', 'no perjanjian', 'kontrak'],
         'target_days' => ['target bai', 'target'],
         'aging_days' => ['aging'],
@@ -127,8 +131,6 @@ class SbuSheetMapper
         'diterbitkan_tanggal' => ['diterbitkan tanggal', 'diterbitkan', 'tanggal pa terbit', 'pa terbit'],
         'tgl_awal_kontrak' => ['tgl awal kontrak', 'tanggal awal kontrak', 'awal kontrak'],
         'tgl_akhir_kontrak' => ['tgl akhir kontrak', 'tanggal akhir kontrak', 'akhir kontrak'],
-        'tanggal_kontrak_berakhir' => ['tanggal kontrak berakhir', 'kontrak berakhir'],
-        'tanggal_kontrak_lama' => ['tanggal kontrak lama', 'kontrak lama'],
         'sum_rf_layanan' => ['sum of rf layanan', 'rf layanan'],
         'sum_rf_install' => ['sum of rf install', 'rf install'],
         'rp_exception' => ['rpexception', 'rp exception'],
@@ -327,8 +329,8 @@ class SbuSheetMapper
                             continue;
                         }
 
-                        // Avoid "nomor_kontrak" and "document_number" matching "mitra"
-                        if (($field === 'nomor_kontrak' || $field === 'document_number') && str_contains($header, 'mitra')) {
+                        // Avoid "nomor_kontrak" and "document_number" matching "mitra", "tanggal", "tgl", or "berakhir"
+                        if (($field === 'nomor_kontrak' || $field === 'document_number') && (str_contains($header, 'mitra') || str_contains($header, 'tanggal') || str_contains($header, 'tgl') || str_contains($header, 'berakhir'))) {
                             continue;
                         }
 
@@ -532,6 +534,10 @@ class SbuSheetMapper
             return 'APPROVED';
         }
 
+        if (str_contains($clean, 'NEED') && str_contains($clean, 'CHECK')) {
+            return 'NEED CHECK';
+        }
+
         return $clean;
     }
 
@@ -566,17 +572,44 @@ class SbuSheetMapper
             $partnerContractNumber = null;
         }
 
+        $rawNomorKontrakLama = $row[$columnMap['nomor_kontrak_lama'] ?? -1] ?? '';
+        $nomorKontrakLama = $this->formatDocumentNumber($rawNomorKontrakLama);
+        if ($nomorKontrakLama === '' || $nomorKontrakLama === '-') {
+            $nomorKontrakLama = $this->formatDocumentNumber($row[$columnMap['nomor_kontrak'] ?? -1] ?? '');
+        }
+        if ($nomorKontrakLama === '' || $nomorKontrakLama === '-') {
+            $nomorKontrakLama = null;
+        }
+
+        $isContractLevel = false;
+        if ($category === Task::CATEGORY_KONTRAK_EXP) {
+            if ($docNumber === '' && $nomorKontrakLama === null && $customerName === '') {
+                return null;
+            }
+
+            if ($docNumber === '') {
+                // If SID is empty, import as contract-level task using Nomor Kontrak Lama
+                if ($nomorKontrakLama !== null) {
+                    $docNumber = $nomorKontrakLama;
+                    $isContractLevel = true;
+                } elseif ($customerName !== '') {
+                    $docNumber = 'KTR-'.preg_replace('/[^a-zA-Z0-9]/', '', $customerName);
+                    $isContractLevel = true;
+                }
+            }
+        }
+
         // Skip completely empty rows
         if ($docNumber === '' && $customerName === '' && $serviceType === '') {
             return null;
         }
 
-        // For Verifikasi Kontrak: allow APPROVED and SEND BACK (or empty) rows
+        // For Verifikasi Kontrak: allow APPROVED, SEND BACK, and NEED CHECK (or empty) rows
         $statusVerifikasi = null;
         if ($category === Task::CATEGORY_CONTRACT_VERIFICATION && ($columnMap['status_verifikasi'] ?? null) !== null) {
             $statusVerifikasi = $this->normalizeStatusVerifikasi($get('status_verifikasi'));
-            // Skip rows with invalid verification status (neither APPROVED nor SEND BACK)
-            if ($statusVerifikasi !== null && $statusVerifikasi !== 'APPROVED' && $statusVerifikasi !== 'SEND BACK') {
+            // Skip rows with invalid verification status (must be APPROVED, SEND BACK, or NEED CHECK if provided)
+            if ($statusVerifikasi !== null && ! in_array($statusVerifikasi, ['APPROVED', 'SEND BACK', 'NEED CHECK'], true)) {
                 return null;
             }
         }
@@ -646,13 +679,29 @@ class SbuSheetMapper
 
         // Normalize KP
         $kp = $this->normalizeKp($get('kp')) ?? $this->normalizeKp($get('sub_bidang'));
+        if ($kp === null && $category === Task::CATEGORY_CONTRACT_VERIFICATION) {
+            foreach ($row as $cell) {
+                if (is_string($cell) && trim($cell) !== '') {
+                    $possibleKp = $this->normalizeKp($cell);
+                    if ($possibleKp !== null) {
+                        $kp = $possibleKp;
+                        break;
+                    }
+                }
+            }
+        }
 
         // Normalize kategori segmen
         $kategoriSegmen = $this->normalizeSegmen($get('kategori_segmen'), $customerName);
 
-        // Normalize status: gunakan mapping per kategori
-        $rawStatus = $get('status');
-        $status = $this->resolveStatusForCategory($category, $rawStatus);
+        // Normalize status: untuk Verifikasi Kontrak strictly mengikuti Kolom G (STATUS VERIFIKASI)
+        if ($category === Task::CATEGORY_CONTRACT_VERIFICATION && ($columnMap['status_verifikasi'] ?? null) !== null) {
+            $status = ($statusVerifikasi === 'APPROVED') ? Task::STATUS_APPROVED : Task::STATUS_PENDING;
+            $rawStatus = $statusVerifikasi ?: $get('status_verifikasi');
+        } else {
+            $rawStatus = $get('status');
+            $status = $this->resolveStatusForCategory($category, $rawStatus);
+        }
 
         // Parse rp_exception
         $rpException = $this->parseRpException($get('rp_exception'));
@@ -697,6 +746,8 @@ class SbuSheetMapper
             'partner_contract_number' => $partnerContractNumber,
             'id_pelanggan' => $idPelanggan,
             'category' => $category,
+            'is_contract_level' => $isContractLevel,
+            'nomor_kontrak_lama' => $nomorKontrakLama,
             'title' => $title,
             'description' => $description ?: null,
             'verification_note' => $verificationNote,
@@ -706,6 +757,7 @@ class SbuSheetMapper
             'kategori_segmen' => $kategoriSegmen,
             'priority' => 'medium',
             'status' => $status,
+            'status_verifikasi' => $statusVerifikasi,
             'raw_status' => $rawStatus !== '' ? $rawStatus : null,
             'rp_exception' => $rpException,
             'harga_baru' => $hargaBaru,
@@ -785,6 +837,7 @@ class SbuSheetMapper
             'malang' => Task::KP_MALANG,
             'madiun' => Task::KP_MADIUN,
             'jember' => Task::KP_JEMBER,
+            'internal' => Task::KP_INTERNAL,
         ];
 
         foreach ($kpMap as $keyword => $constant) {
@@ -919,28 +972,12 @@ class SbuSheetMapper
                 return Task::STATUS_PENDING;
             }
 
-            if (
-                str_contains($normalized, 'done')
-                || str_contains($normalized, 'selesai')
-                || str_contains($normalized, 'close')
-                || str_contains($normalized, 'closed')
-                || str_contains($normalized, 'approved')
-                || (str_contains($normalized, 'sesuai') && ! str_contains($normalized, 'tidak sesuai') && ! str_contains($normalized, 'belum sesuai'))
-            ) {
+            // Strictly Kolom G: hanya APPROVED yang berstatus selesai
+            if (str_contains($normalized, 'approved')) {
                 return Task::STATUS_APPROVED;
             }
 
-            if (
-                str_contains($normalized, 'on process')
-                || str_contains($normalized, 'on progress')
-                || str_contains($normalized, 'on proses')
-                || str_contains($normalized, 'sedang dikerjakan')
-                || str_contains($normalized, 'in progress')
-                || str_contains($normalized, 'in_progress')
-            ) {
-                return Task::STATUS_IN_PROGRESS;
-            }
-
+            // SEND BACK, NEED CHECK, dan lainnya -> Belum Selesai (Pending)
             return Task::STATUS_PENDING;
         }
 
@@ -1004,8 +1041,8 @@ class SbuSheetMapper
         }
 
         // Nomor Kontrak
-        $nomorKontrak = $get('nomor_kontrak');
-        if ($nomorKontrak !== '') {
+        $nomorKontrak = $get('nomor_kontrak_lama') ?: $get('nomor_kontrak');
+        if ($nomorKontrak !== '' && $nomorKontrak !== '-') {
             $parts[] = 'No. Kontrak: '.$nomorKontrak;
         }
 
@@ -1076,7 +1113,7 @@ class SbuSheetMapper
         }
 
         // Try to find due_date from various columns (priority order)
-        $dueCandidates = ['tgl_akhir_kontrak', 'tanggal_komitmen', 'tgl_target_aktivasi', 'tanggal_kontrak_berakhir'];
+        $dueCandidates = ['tanggal_kontrak_berakhir', 'tgl_akhir_kontrak', 'tanggal_komitmen', 'tgl_target_aktivasi'];
         foreach ($dueCandidates as $field) {
             // Don't reuse the same column already used for start_date
             if ($field === 'tgl_target_aktivasi' && $startDate !== null && $columnMap['tanggal_aging'] === null && $columnMap['tanggal_upload'] === null && $columnMap['diterbitkan_tanggal'] === null) {
@@ -1186,9 +1223,30 @@ class SbuSheetMapper
         // Remove time portion if present (e.g., "29/06/2026 10.39")
         $cleanStr = preg_replace('/\s+\d{1,2}[.:]\d{2}(:\d{2})?$/', '', $cleanStr);
 
+        // Convert Indonesian month names/abbreviations to English
+        $indoMonths = [
+            'januari' => 'January', 'jan' => 'Jan',
+            'februari' => 'February', 'feb' => 'Feb',
+            'maret' => 'March', 'mar' => 'Mar',
+            'april' => 'April', 'apr' => 'Apr',
+            'mei' => 'May',
+            'juni' => 'June', 'jun' => 'Jun',
+            'juli' => 'July', 'jul' => 'Jul',
+            'agustus' => 'August', 'agu' => 'Aug', 'ags' => 'Aug',
+            'september' => 'September', 'sep' => 'Sep',
+            'oktober' => 'October', 'okt' => 'Oct',
+            'november' => 'November', 'nopember' => 'November', 'nov' => 'Nov', 'nop' => 'Nov',
+            'desember' => 'December', 'des' => 'Dec',
+        ];
+
+        $convertedStr = preg_replace_callback('/\b([a-zA-Z]+)\b/u', function ($m) use ($indoMonths) {
+            $lower = strtolower($m[1]);
+            return $indoMonths[$lower] ?? $m[1];
+        }, $cleanStr);
+
         try {
             // Try Carbon::parse which handles many formats (including m/d/Y or Y-m-d)
-            $date = Carbon::parse($cleanStr);
+            $date = Carbon::parse($convertedStr);
 
             // Sanity check: year should be reasonable (2020-2035)
             if ($date->year < 2020 || $date->year > 2035) {
@@ -1369,13 +1427,19 @@ class SbuSheetMapper
 
     /**
      * Trim trailing empty cells from row and check if row has any content.
+     * Membersihkan spasi ASCII maupun spasi Unicode (misalnya non-breaking space / NBSP).
      *
      * @param  list<mixed>  $row
      */
     public function isRowEmpty(array $row): bool
     {
         foreach ($row as $cell) {
-            if ($cell !== null && trim((string) $cell) !== '') {
+            if ($cell === null) {
+                continue;
+            }
+
+            $clean = preg_replace('/[\s\x{00A0}\x{200B}-\x{200D}\x{FEFF}]+/u', '', (string) $cell);
+            if ($clean !== null && $clean !== '') {
                 return false;
             }
         }

@@ -656,4 +656,85 @@ class ContractVerificationFeatureTest extends TestCase
         $this->assertSame(0, $summary['failed']);
         $this->assertEmpty($summary['errors']);
     }
+
+    public function test_import_contract_verification_selesai_taken_from_kolom_g_status_verifikasi(): void
+    {
+        $csv = implode("\n", [
+            'NOMOR KONTRAK,NOMOR KONTRAK MITRA,NAMA PERUSAHAAN,CATATAN,KANTOR PERWAKILAN REVENUE,Sales,STATUS VERIFIKASI,Status',
+            // SEND BACK with Status 'Done' -> status Selesai (approved), tapi konfirmasi belum centang (confirmed_at null)
+            'KTR-G-001,-,SMK NEGERI 7 JEMBER,Done upload NPWPnya,KP JEMBER,SENNA PUTRA,SEND BACK,Done',
+            // NEED CHECK with Status 'Done' -> status Selesai (approved), tapi konfirmasi belum centang (confirmed_at null)
+            'KTR-G-002,-,SMA NEGERI 2 MALANG,dokumen FB belum ditandatangani,KP MALANG,YENI PRIMAHAPSARI,NEED CHECK,Done',
+            // APPROVED with Status 'Done' -> status Selesai (approved) & konfirmasi centang (confirmed_at not null)
+            'KTR-G-003,-,PT Mitra Sejahtera,Semua dokumen lengkap,KP SURABAYA,Budi Santoso,APPROVED,Done',
+            // SEND BACK with Status 'On Process' -> status in_progress & confirmed_at null
+            'KTR-G-004,-,PT Belum Selesai,Masih dikerjakan,KP MADIUN,Budi Santoso,SEND BACK,On Process',
+        ]);
+
+        $file = UploadedFile::fake()->createWithContent('Verif_Kontrak_Kolom_G.csv', $csv);
+
+        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
+            'file' => $file,
+            'duplicate_action' => 'update',
+            'target_category' => Task::CATEGORY_CONTRACT_VERIFICATION,
+        ]);
+
+        $response->assertRedirect(route('tasks.category', 'contract_verification'));
+        $response->assertSessionHas('success');
+
+        // KTR-G-001: Status AA = Done -> status APPROVED (Selesai), Kolom G = SEND BACK -> confirmed_at NULL (belum centang)
+        $t1 = Task::where('category', Task::CATEGORY_CONTRACT_VERIFICATION)->where('document_number', 'KTR-G-001')->first();
+        $this->assertNotNull($t1);
+        $this->assertSame(Task::STATUS_APPROVED, $t1->status);
+        $this->assertNull($t1->confirmed_at);
+
+        // KTR-G-002: Status AA = Done -> status APPROVED (Selesai), Kolom G = NEED CHECK -> confirmed_at NULL (belum centang)
+        $t2 = Task::where('category', Task::CATEGORY_CONTRACT_VERIFICATION)->where('document_number', 'KTR-G-002')->first();
+        $this->assertNotNull($t2);
+        $this->assertSame(Task::STATUS_APPROVED, $t2->status);
+        $this->assertNull($t2->confirmed_at);
+
+        // KTR-G-003: Status AA = Done -> status APPROVED (Selesai), Kolom G = APPROVED -> confirmed_at NOT NULL (centang Terkonfirmasi)
+        $t3 = Task::where('category', Task::CATEGORY_CONTRACT_VERIFICATION)->where('document_number', 'KTR-G-003')->first();
+        $this->assertNotNull($t3);
+        $this->assertSame(Task::STATUS_APPROVED, $t3->status);
+        $this->assertNotNull($t3->confirmed_at);
+
+        // KTR-G-004: Status AA = On Process -> status IN_PROGRESS, Kolom G = SEND BACK -> confirmed_at NULL
+        $t4 = Task::where('category', Task::CATEGORY_CONTRACT_VERIFICATION)->where('document_number', 'KTR-G-004')->first();
+        $this->assertNotNull($t4);
+        $this->assertSame(Task::STATUS_IN_PROGRESS, $t4->status);
+        $this->assertNull($t4->confirmed_at);
+    }
+
+    public function test_import_skips_whitespace_only_and_anomalous_rows_without_customer_and_kp(): void
+    {
+        $rows = [
+            'NOMOR KONTRAK,NAMA PERUSAHAAN,CATATAN,KANTOR PERWAKILAN REVENUE,Sales,STATUS VERIFIKASI,Status',
+            'KTR-VALID-01,PT Pelanggan Valid,Dokumen lengkap,KP SURABAYA,Budi Santoso,APPROVED,Done',
+            // Baris spasi biasa dan whitespace Unicode (NBSP)
+            "   ,   \xC2\xA0   ,   ,   ,   ,   ,   ",
+            ',,,,,,,',
+            // Baris anomali tanpa customer_name dan tanpa kp
+            'KTR-ANOMALI-01,-,approved,,TUSELLA YULIANA,APPROVED,Done',
+            'KTR-VALID-02,PT Pelanggan Dua,Perjanjian sesuai,KP MALANG,Budi Santoso,SEND BACK,Done',
+        ];
+
+        $csv = implode("\n", $rows);
+        $file = UploadedFile::fake()->createWithContent('Verifikasi_Whitespace_Test.csv', $csv);
+
+        $response = $this->actingAs($this->admin)->post(route('tasks.import.process'), [
+            'file' => $file,
+            'duplicate_action' => 'update',
+            'target_category' => Task::CATEGORY_CONTRACT_VERIFICATION,
+        ]);
+
+        $response->assertRedirect(route('tasks.category', 'contract_verification'));
+
+        // Hanya 2 baris valid yang boleh terimport (baris spasi dan anomali dilewati)
+        $this->assertSame(2, Task::where('category', Task::CATEGORY_CONTRACT_VERIFICATION)->count());
+        $this->assertTrue(Task::where('document_number', 'KTR-VALID-01')->exists());
+        $this->assertTrue(Task::where('document_number', 'KTR-VALID-02')->exists());
+        $this->assertFalse(Task::where('document_number', 'KTR-ANOMALI-01')->exists());
+    }
 }

@@ -27,7 +27,7 @@
                 </a>
 
                 @if(auth()->user()->isAdmin())
-                <button type="button" onclick="openWhatsAppReportModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors">
+                <button type="button" onclick="openWhatsAppReportModal('{{ $category ?? '' }}')" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"></path></svg>
                     <span>Laporan Update</span>
                 </button>
@@ -60,7 +60,9 @@
                     </div>
                     <div>
                         <div class="text-3xl font-black text-slate-900 tracking-tight">{{ $categoryMetrics['total'] }}</div>
+                        @if($category !== 'contract_verification')
                         <p class="text-xs font-semibold text-blue-600 mt-1">{{ $categoryMetrics['pln_count'] }} PLN • {{ $categoryMetrics['publik_count'] }} Publik</p>
+                        @endif
                     </div>
                 </div>
 
@@ -105,7 +107,9 @@
                     </div>
                     <div>
                         <div class="text-3xl font-black text-slate-900 tracking-tight">{{ $categoryMetrics['total'] }}</div>
+                        @if($category !== 'contract_verification')
                         <p class="text-xs font-semibold text-blue-600 mt-1">{{ $categoryMetrics['pln_count'] }} PLN • {{ $categoryMetrics['publik_count'] }} Publik</p>
+                        @endif
                     </div>
                 </div>
 
@@ -169,17 +173,19 @@
             </div>
             @endif
 
-            <!-- Row 2: 4 Kartu Breakdown Per KP -->
+            <!-- Row 2: 4-5 Kartu Breakdown Per KP -->
             @php
                 $kpColorMap = [
                     'surabaya' => ['border' => 'border-blue-200/70', 'dot' => 'bg-blue-600', 'badge' => 'bg-blue-100 text-blue-700', 'bar' => 'bg-blue-600'],
                     'malang' => ['border' => 'border-purple-200/70', 'dot' => 'bg-purple-600', 'badge' => 'bg-purple-100 text-purple-700', 'bar' => 'bg-purple-600'],
                     'madiun' => ['border' => 'border-amber-200/70', 'dot' => 'bg-amber-500', 'badge' => 'bg-amber-100 text-amber-700', 'bar' => 'bg-amber-500'],
                     'jember' => ['border' => 'border-emerald-200/70', 'dot' => 'bg-emerald-600', 'badge' => 'bg-emerald-100 text-emerald-700', 'bar' => 'bg-emerald-600'],
+                    'internal' => ['border' => 'border-indigo-200/70', 'dot' => 'bg-indigo-600', 'badge' => 'bg-indigo-100 text-indigo-700', 'bar' => 'bg-indigo-600'],
                 ];
             @endphp
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                 @foreach(App\Models\Task::kpList() as $kpKey => $kpName)
+                @if($kpKey !== 'internal')
                 @php
                     $kpData = $categoryMetrics['kp_stats'][$kpKey] ?? [
                         'total' => 0, 'done' => 0, 'process' => 0, 'percent' => 0,
@@ -211,6 +217,7 @@
                                 <span class="font-bold text-slate-800">{{ $kpData['nilai'] }}</span>
                             </div>
                             @endif
+                            @if($category !== 'contract_verification')
                             <div class="flex justify-between">
                                 <span class="text-slate-500">{{ $category === 'sso_open' ? 'Porsi PDL / PPB:' : 'Porsi PLN / Publik:' }}</span>
                                 <span class="font-semibold text-slate-700">
@@ -221,6 +228,7 @@
                                     @endif
                                 </span>
                             </div>
+                            @endif
                         </div>
                         <!-- Progress bar -->
                         <div class="w-full bg-slate-100 rounded-full h-1.5 my-3 overflow-hidden">
@@ -232,6 +240,7 @@
                         <span class="text-amber-600 font-medium">Proses: <strong>{{ $kpData['process'] }} {{ $categoryMetrics['unit'] }}</strong></span>
                     </div>
                 </div>
+                @endif
                 @endforeach
             </div>
         </div>
@@ -281,6 +290,7 @@
                 </div>
 
                 <!-- Filter Per Kategori (PLN & Publik) -->
+                @if($category !== 'contract_verification')
                 <div>
                     <select name="kategori_segmen" class="w-full py-2 px-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all">
                         <option value="">Semua Kategori</option>
@@ -291,15 +301,18 @@
                         @endforeach
                     </select>
                 </div>
+                @endif
 
                 <!-- Filter Per KP (Surabaya, Malang, Madiun, Jember) -->
                 <div>
                     <select name="kp" class="w-full py-2 px-3 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all">
                         <option value="">Semua KP</option>
                         @foreach($kpList as $kpKey => $kpLabel)
+                            @if($kpKey !== 'internal')
                             <option value="{{ $kpKey }}" {{ request('kp') === $kpKey ? 'selected' : '' }}>
                                 KP {{ $kpLabel }}
                             </option>
+                            @endif
                         @endforeach
                     </select>
                 </div>
@@ -464,8 +477,16 @@
                                         @endif
                                     </div>
                                     @if($kpLabels->isNotEmpty())
-                                    <div class="text-[11px] text-[var(--text-muted)] mt-0.5">
-                                        KP {{ $kpLabels->implode(', ') }}
+                                    <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                        @foreach($kpLabels as $kLabel)
+                                            @if(strtolower(trim($kLabel)) === 'internal')
+                                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800">
+                                                    KP Internal
+                                                </span>
+                                            @else
+                                                <span class="text-[11px] text-[var(--text-muted)]">KP {{ $kLabel }}</span>
+                                            @endif
+                                        @endforeach
                                     </div>
                                     @endif
                                 </div>

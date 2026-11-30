@@ -31,6 +31,132 @@
         </div>
         @endif
 
+        @if(session('info'))
+        <div class="p-4 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-center gap-3 shadow-2xs">
+            <span class="text-lg">ℹ️</span>
+            <span class="font-medium">{{ session('info') }}</span>
+        </div>
+        @endif
+
+        @if(session('kontrak_exp_preview'))
+        @php($preview = session('kontrak_exp_preview'))
+        <!-- Pratinjau Sinkronisasi Kontrak Exp -->
+        <div class="theme-card p-6 border-2 border-blue-500/40 space-y-5 shadow-md">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[var(--border)] pb-4">
+                <div>
+                    <span class="text-[10px] font-bold tracking-wider uppercase px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-700">Pratinjau Sinkronisasi Kontrak Exp</span>
+                    <h3 class="text-base font-bold text-[var(--text)] mt-1.5">File: {{ $preview['original_name'] }}</h3>
+                    <p class="text-xs text-[var(--text-muted)]">Periksa ringkasan perubahan sebelum database disinkronkan dengan CSV.</p>
+                </div>
+            </div>
+
+            <!-- 4 Angka Perubahan -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                    <div class="text-[11px] font-bold text-emerald-700 uppercase">Baru</div>
+                    <div class="text-2xl font-black text-emerald-600 mt-0.5">{{ $preview['inserted'] }}</div>
+                </div>
+                <div class="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
+                    <div class="text-[11px] font-bold text-blue-700 uppercase">Diperbarui</div>
+                    <div class="text-2xl font-black text-blue-600 mt-0.5">{{ $preview['updated'] }}</div>
+                </div>
+                <div class="p-3.5 rounded-xl bg-slate-500/10 border border-slate-500/20">
+                    <div class="text-[11px] font-bold text-slate-600 uppercase">Tidak Berubah</div>
+                    <div class="text-2xl font-black text-slate-700 dark:text-slate-300 mt-0.5">{{ $preview['unchanged'] }}</div>
+                </div>
+                <div class="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20">
+                    <div class="text-[11px] font-bold text-rose-700 uppercase">Akan Dihapus</div>
+                    <div class="text-2xl font-black text-rose-600 mt-0.5">{{ $preview['to_delete_count'] }}</div>
+                </div>
+            </div>
+
+            <!-- Ringkasan Hitungan CSV -->
+            @php($csvStats = $preview['csv_stats'])
+            <div class="p-4 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs space-y-2">
+                <div class="font-bold text-[var(--text)]">Ringkasan Data dari CSV (Baris kosong dilewati: {{ $preview['skipped_empty'] }}):</div>
+                <div class="flex flex-wrap gap-x-5 gap-y-1 text-[var(--text)]">
+                    <span><strong>Total Tugas:</strong> {{ $csvStats['total'] }}</span>
+                    <span class="text-emerald-600"><strong>Selesai:</strong> {{ $csvStats['done'] }}</span>
+                    <span class="text-amber-600"><strong>On Process:</strong> {{ $csvStats['on_process'] }}</span>
+                    <span><strong>PLN:</strong> {{ $csvStats['pln'] }}</span>
+                    <span><strong>Publik:</strong> {{ $csvStats['publik'] }}</span>
+                </div>
+                <div class="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)] pt-1 border-t border-[var(--border)]">
+                    @foreach($csvStats['by_kp'] as $kpKey => $kpCnt)
+                        <span><strong>KP {{ ucfirst($kpKey) }}:</strong> {{ $kpCnt }}</span>
+                    @endforeach
+                </div>
+            </div>
+
+            <!-- Bentrok Nomor Kontrak -->
+            @if(! empty($preview['conflicts']))
+            <div class="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1.5">
+                <div class="font-bold">⚠️ Duplikat Nomor Kontrak Terdeteksi (Tetap Diimpor Tanpa Gagal):</div>
+                <ul class="list-disc list-inside space-y-0.5 font-mono text-[11px]">
+                    @foreach($preview['conflicts'] as $conflict)
+                        <li>{{ $conflict }}</li>
+                    @endforeach
+                </ul>
+            </div>
+            @endif
+
+            <!-- Daftar Tugas yang Akan Dihapus -->
+            @if($preview['to_delete_count'] > 0)
+            <div class="space-y-2">
+                <div class="text-xs font-bold text-rose-600">Daftar Data yang Akan Dihapus karena Tidak Ada di CSV ({{ $preview['to_delete_count'] }}):</div>
+                <div class="max-h-56 overflow-y-auto rounded-xl border border-rose-200 bg-rose-50/40">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-rose-100/70 text-rose-900 font-bold sticky top-0">
+                            <tr>
+                                <th class="py-2 px-3">Nama Pelanggan</th>
+                                <th class="py-2 px-3">No. Kontrak / SID</th>
+                                <th class="py-2 px-3">KP</th>
+                                <th class="py-2 px-3">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-rose-200/60">
+                            @foreach($preview['to_delete'] as $del)
+                            <tr>
+                                <td class="py-2 px-3 font-medium">{{ $del['customer_name'] }}</td>
+                                <td class="py-2 px-3 font-mono text-[11px]">{{ $del['document_number'] }}</td>
+                                <td class="py-2 px-3">{{ $del['kp'] }}</td>
+                                <td class="py-2 px-3">{{ $del['status'] }}</td>
+                            </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            @endif
+
+            <!-- Tombol Konfirmasi / Batal -->
+            <div class="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[var(--border)]">
+                <form method="POST" action="{{ route('tasks.import.process', $selectedCategory ? ['category' => $selectedCategory] : []) }}">
+                    @csrf
+                    <input type="hidden" name="confirm_sync_token" value="{{ $preview['token'] }}">
+                    <input type="hidden" name="cancel_sync" value="1">
+                    @if($selectedCategory)
+                        <input type="hidden" name="source_category" value="{{ $selectedCategory }}">
+                    @endif
+                    <button type="submit" class="px-4 py-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] hover:bg-[var(--surface)] text-[var(--text)] text-xs font-bold cursor-pointer">
+                        Batal
+                    </button>
+                </form>
+
+                <form method="POST" action="{{ route('tasks.import.process', $selectedCategory ? ['category' => $selectedCategory] : []) }}">
+                    @csrf
+                    <input type="hidden" name="confirm_sync_token" value="{{ $preview['token'] }}">
+                    @if($selectedCategory)
+                        <input type="hidden" name="source_category" value="{{ $selectedCategory }}">
+                    @endif
+                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md cursor-pointer">
+                        ✓ Konfirmasi &amp; Jalankan Import ({{ $preview['inserted'] }} baru, {{ $preview['updated'] }} diperbarui, {{ $preview['to_delete_count'] }} dihapus)
+                    </button>
+                </form>
+            </div>
+        </div>
+        @endif
+
         @if($errors->has('file'))
         <div class="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-3 shadow-2xs">
             <span class="text-rose-600 text-lg">⚠️</span>
