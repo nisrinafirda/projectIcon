@@ -72,29 +72,20 @@ class SalesSeeder extends Seeder
                 ->first();
 
             if ($existingUser) {
-                // Update existing user, retain existing NIP if any
-                $existingUser->update([
-                    'name' => $titleName,
-                    'username' => $username,
-                    'password' => Hash::make($passwordPlain),
-                    'role' => 'user',
-                    'department' => 'Sales',
-                    'email' => null,
-                    // Keep existing NIP (e.g. NIP001 for Habib)
-                    'nip' => $existingUser->nip,
-                ]);
-            } else {
-                // Create new sales user with null email and null nip (nip is nullable in schema)
-                User::create([
-                    'name' => $titleName,
-                    'username' => $username,
-                    'password' => Hash::make($passwordPlain),
-                    'role' => 'user',
-                    'department' => 'Sales',
-                    'email' => null,
-                    'nip' => null,
-                ]);
+                // Preserve existing user's customized name, username, password, and profile
+                continue;
             }
+
+            // Create new sales user with null email and null nip (nip is nullable in schema)
+            User::create([
+                'name' => $titleName,
+                'username' => $username,
+                'password' => Hash::make($passwordPlain),
+                'role' => 'user',
+                'department' => 'Sales',
+                'email' => null,
+                'nip' => null,
+            ]);
         }
     }
 }

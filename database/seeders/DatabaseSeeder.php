@@ -16,8 +16,8 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
-        // 1. Create/Update Admin Utama (admin@gmail.com)
-        User::updateOrCreate(
+        // 1. Create Admin Utama (admin@gmail.com) only if it does not exist
+        User::firstOrCreate(
             ['email' => 'admin@gmail.com'],
             [
                 'username' => 'admin',
