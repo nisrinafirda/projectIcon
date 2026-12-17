@@ -44,7 +44,7 @@
                                     <div>
                                         <p class="font-bold text-[var(--text)]">{{ $u->name }}</p>
                                         <p class="text-[11px] text-[var(--text-muted)] font-mono">
-                                            <span class="text-blue-500 font-semibold">@{{ {{ $u->username ?: '-' }} ?: '-' }}</span>
+                                            <span class="text-blue-500 font-semibold">{{ '@' . ($u->username ?: '-') }}</span>
                                             {{ $u->nip ? '• NIP: '.$u->nip : '' }}
                                             {{ $u->email ? '• '.$u->email : '' }}
                                         </p>
@@ -197,12 +197,18 @@
                     </div>
                 </div>
 
-                <div>
-                    <label class="block text-xs font-bold text-[var(--text)] uppercase tracking-wider mb-1">Peran (Role)</label>
-                    <select id="edit_role" name="role" required class="w-full px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold">
-                        <option value="user">Karyawan (User)</option>
-                        <option value="admin">Administrator</option>
-                    </select>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-xs font-bold text-[var(--text)] uppercase tracking-wider mb-1">Peran (Role)</label>
+                        <select id="edit_role" name="role" required class="w-full px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold">
+                            <option value="user">Karyawan (User)</option>
+                            <option value="admin">Administrator</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-[var(--text)] uppercase tracking-wider mb-1">Divisi / Departemen</label>
+                        <input type="text" id="edit_department" name="department" placeholder="cth: Sales, Service Delivery, Operasional Pusat" class="w-full px-3 py-2 rounded-xl bg-[var(--surface-2)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    </div>
                 </div>
 
                 <div>
@@ -283,6 +289,7 @@
             document.getElementById('edit_name').value = user.name || '';
             document.getElementById('edit_username').value = user.username || '';
             document.getElementById('edit_role').value = user.role || 'user';
+            document.getElementById('edit_department').value = user.department || '';
             document.getElementById('edit_password').value = '';
             document.getElementById('edit_password_confirmation').value = '';
             resetPasswordToggle('edit_password');

@@ -68,6 +68,7 @@ class AdminUserController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'username' => ['required', 'string', 'max:50', Rule::unique('users', 'username')->ignore($user->id)],
             'role' => ['required', Rule::in(['admin', 'user'])],
+            'department' => ['nullable', 'string', 'max:100'],
             'password' => ['nullable', 'string', 'min:8', 'confirmed'],
         ], [
             'password.confirmed' => 'Konfirmasi kata sandi tidak cocok dengan kata sandi baru.',

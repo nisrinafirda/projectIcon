@@ -19,6 +19,7 @@ class AdminUserManagementTest extends TestCase
             'name' => 'Alya Fadhiyan',
             'username' => 'alya.fadhiyan',
             'role' => 'user',
+            'department' => 'Sales',
             'password' => Hash::make('alya12345'),
         ]);
 
@@ -26,6 +27,7 @@ class AdminUserManagementTest extends TestCase
             'name' => 'Alya Updated',
             'username' => 'alya.updated',
             'role' => 'user',
+            'department' => 'Service Delivery',
             'password' => 'baru12345',
             'password_confirmation' => 'baru12345',
         ]);
@@ -36,7 +38,23 @@ class AdminUserManagementTest extends TestCase
         $salesUser->refresh();
         $this->assertSame('Alya Updated', $salesUser->name);
         $this->assertSame('alya.updated', $salesUser->username);
+        $this->assertSame('Service Delivery', $salesUser->department);
         $this->assertTrue(Hash::check('baru12345', $salesUser->password));
+    }
+
+    public function test_admin_users_index_renders_username_cleanly_and_has_department_edit_input(): void
+    {
+        $admin = User::factory()->create([
+            'role' => 'admin',
+            'username' => 'admin.icon',
+        ]);
+
+        $response = $this->actingAs($admin)->get(route('admin.users.index'));
+
+        $response->assertOk();
+        $response->assertSee('@admin.icon');
+        $response->assertDontSee('{{ $u->username');
+        $response->assertSee('id="edit_department"', false);
     }
 
     public function test_sales_seeder_does_not_overwrite_existing_user_name_or_password(): void
